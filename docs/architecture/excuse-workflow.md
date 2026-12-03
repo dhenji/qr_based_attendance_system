@@ -494,7 +494,34 @@ As with compliance, the denominator is the enrolled count, not total records.
 
 ---
 
-## 11. Cross-References
+## 11. Professor Queue UI (frontend)
+
+`frontend/src/routes/professor/excuse-requests/+page.svelte` owns the filters,
+summary cards, table, pagination, and URL-synced state. The dialogs live in a
+route-local `components/` directory (ADR-096):
+
+| Component | Responsibility |
+| --- | --- |
+| `ExcuseQuickModal.svelte` | Path A quick-excuse: searchable student selector, enrolled-course-first course picker, session list, reason, staged attachment uploads, `quickExcuseByIds` submit |
+| `ExcuseDetailModal.svelte` | Detail view, approve/reject with notes, and the view/edit/revoke mode switch |
+| `ExcuseEditForm.svelte` | Inline edit panel (`editExcuse`), mounted only in edit mode |
+| `ExcuseRevokeConfirm.svelte` | Inline revoke confirmation (`revokeExcuse`), mounted only in revoke mode |
+
+- Edit and revoke render inside the detail dialog, so the dialog keeps a single
+  focus trap; cancelling unmounts the panel and returns to the detail view.
+- Each surface owns exactly one error slot — page `loadError`, detail
+  `reviewError`, quick `quickError`, edit `editError`, revoke `revokeError` —
+  so a failure cannot leak between dialogs.
+- Display labels (`typeLabel`, `originalLabel`, `truncated`) come from
+  `frontend/src/lib/features/excuse/labels.ts`. The table and the detail dialog
+  share them, and `labels.test.ts` pins the mapping.
+- The page keeps the success notices and the post-action refresh
+  (`currentPage = 1`, `reloadToken += 1`) via the modals' `oncreated` /
+  `onupdated` callbacks.
+
+---
+
+## 12. Cross-References
 
 | Topic                                    | Document                                        |
 | ---------------------------------------- | ----------------------------------------------- |

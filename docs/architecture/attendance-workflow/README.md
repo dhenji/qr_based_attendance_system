@@ -25,7 +25,7 @@ or admin roster flows (see `docs/architecture/excuse-workflow.md`,
 
 | Layer | Components | Key sources |
 |---|---|---|
-| Presentation | Scan page, liveness, sync queue, GPS | `frontend/src/routes/student/scan/+page.svelte`, `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*` |
+| Presentation | Scan page, liveness, sync queue, GPS | `frontend/src/routes/student/scan/+page.svelte` + `components/`, `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*` |
 | API/Controller | Routers, deps, rate limit, error envelopes | `backend/src/features/attendance/router.py`, `backend/src/features/attendance/admin_router.py`, `backend/src/api/deps.py`, `backend/src/api/router.py` |
 | Application | `AttendanceService`, `SessionService` lifecycle | `backend/src/features/attendance/service.py`, `backend/src/features/session/service.py` |
 | Domain | Liveness grading, geofence, status anchor/windows, score bands, rates | `backend/src/features/attendance/service.py` (`_validate_liveness_evidence`, `_validate_geofence`, `_compute_status`, `_is_review_band`), `backend/src/shared/rates.py` |

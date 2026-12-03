@@ -1,7 +1,9 @@
 # Frontend Shared Components
 
 Shared Svelte components live in `frontend/src/lib/components/`. Feature-specific
-components live under their slice's `components/` directory.
+components live under their slice's `components/` directory, and page-only
+components live in a route-local `components/` directory beside the page (see
+[Route-local page components](#route-local-page-components)).
 
 ## Shared components
 
@@ -73,3 +75,39 @@ file input and `ClassroomMapPicker`) persist across tabs.
 
 Shared helper: `features/admin/offerings/formHelpers.ts` exports `parseOptCoord`
 (used by the settings and meetings cards).
+
+## Route-local page components
+
+A page that outgrows a single screen of markup keeps orchestration (state
+machine, network calls, timers, URL sync, one window-level Escape handler) and
+moves its steps and dialogs into a `components/` directory beside its
+`+page.svelte` (ADR-096). These are page-only and are deliberately **not** in
+`lib/features/` or `lib/components/` — there is no reuse to share.
+
+### `frontend/src/routes/student/scan/components/`
+
+| Component | Responsibility |
+|---|---|
+| `ScanEntryStep.svelte` | QR camera toggle, image upload, manual session-code entry |
+| `SessionConfirmation.svelte` | Verified session ticket, attempt budget, classroom map, Confirm/Cancel |
+| `LocationCheckCard.svelte` | Permission state, fix, accuracy/distance/radius, Retry/Cancel/Continue |
+| `LivenessStep.svelte` | Hosts `FaceScanner`, forwards completed evidence |
+| `ScanResultOverlays.svelte` | Success, offline-queued, and failure overlays |
+| `ScanQueueBanner.svelte` | Offline banner and terminal-rejection card |
+| `CameraPermissionDialog.svelte` | Camera permission prompt |
+
+The outbox UI controller is `features/sync/outbox.svelte.ts`
+(`createOutboxController`) — a reactive wrapper over the existing IndexedDB
+queue in `features/sync/service.ts`, never a second queue.
+
+### `frontend/src/routes/professor/excuse-requests/components/`
+
+| Component | Responsibility |
+|---|---|
+| `ExcuseQuickModal.svelte` | Quick-excuse flow (student → course → session cascade, attachments) |
+| `ExcuseDetailModal.svelte` | Detail view, approve/reject, and the view/edit/revoke mode switch |
+| `ExcuseEditForm.svelte` | Inline edit panel, mounted only in edit mode |
+| `ExcuseRevokeConfirm.svelte` | Inline revoke confirmation, mounted only in revoke mode |
+
+Shared labels: `features/excuse/labels.ts` (`typeLabel`, `originalLabel`,
+`truncated`), unit-tested in `labels.test.ts`.

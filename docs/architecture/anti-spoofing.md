@@ -18,7 +18,7 @@ This file consolidates the former layered docs 01–09 in order.
 
 | Layer | Components | Key sources |
 |---|---|---|
-| Presentation | Face liveness UI, QR scan, GPS acquisition/location card, sync queue | `frontend/src/routes/student/scan/+page.svelte`, `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*`, `frontend/src/lib/shared/utils/geo.ts` |
+| Presentation | Face liveness UI, QR scan, GPS acquisition/location card, sync queue | `frontend/src/routes/student/scan/+page.svelte` + `components/`, `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*`, `frontend/src/lib/shared/utils/geo.ts` |
 | API/Controller | Scan/precheck/review endpoints, rate limit, error envelopes | `backend/src/features/attendance/router.py`, `backend/src/features/attendance/admin_router.py`, `backend/src/api/deps.py` |
 | Application | AttendanceService scan pipeline, review resolution, FaceEnrollmentService | `backend/src/features/attendance/service.py`, `backend/src/features/face_enrollment/service.py` |
 | Domain | Liveness grading, geofence, score bands, identity comparison, idempotency, staleness | `backend/src/features/attendance/service.py`, `backend/src/shared/face_quality.py` |
@@ -42,9 +42,9 @@ Last verified against commit: see `git rev-parse HEAD`.
 
 ## Layers and boundaries
 
-- **Presentation** — `frontend/src/routes/student/scan/+page.svelte`,
-  `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*`,
-  `frontend/src/lib/shared/utils/geo.ts`.
+- **Presentation** — `frontend/src/routes/student/scan/+page.svelte` (plus its
+  `components/` steps and dialogs), `frontend/src/lib/features/liveness/*`,
+  `frontend/src/lib/features/sync/*`, `frontend/src/lib/shared/utils/geo.ts`.
 - **API/Controller** — `backend/src/features/attendance/router.py` (prefix
   `/student`), `backend/src/features/attendance/admin_router.py` (prefix
   `/admin/attendance`), `backend/src/api/deps.py`.
@@ -114,7 +114,9 @@ Last verified against commit: see `git rev-parse HEAD`.
 - `frontend/src/routes/student/scan/+page.svelte` runs a location check before
   face liveness: `requestBestPosition()` (fast low-accuracy fix first, then
   watchPosition up to 3 fixes, early stop at accuracy ≤ 50 m; abortable via
-  `AbortSignal`); shows accuracy, distance, radius, within/outside.
+  `AbortSignal`). The step renders in
+  `frontend/src/routes/student/scan/components/LocationCheckCard.svelte`, which
+  shows accuracy, distance, radius, and within/outside.
 - `frontend/src/lib/shared/utils/geo.ts` — `requestBestPosition`, `calculateDistanceMeters`,
   `getAccuracyStatus`, `isLowAccuracy`. Validates fixes (finite, positive accuracy,
   in-range, not stale), dedups in-flight promises, supports `maxAccuracy`.

@@ -6,9 +6,9 @@ The attendance workflow is split into six layers. Dependencies point inward:
 presentation and integrations depend on application; application depends on
 domain and data; domain and data depend on nothing above.
 
-- **Presentation** — `frontend/src/routes/student/scan/+page.svelte`,
-  `frontend/src/lib/features/liveness/*`, `frontend/src/lib/features/sync/*`,
-  `frontend/src/lib/shared/utils/geo.ts`.
+- **Presentation** — `frontend/src/routes/student/scan/+page.svelte` (plus its
+  `components/` steps and dialogs), `frontend/src/lib/features/liveness/*`,
+  `frontend/src/lib/features/sync/*`, `frontend/src/lib/shared/utils/geo.ts`.
 - **API/Controller** — `backend/src/features/attendance/router.py`,
   `backend/src/features/attendance/admin_router.py`,
   `backend/src/api/deps.py`, `backend/src/api/router.py`.

@@ -2,24 +2,9 @@
 	import EmptyState from '$lib/components/EmptyState.svelte';
 	import Pagination from '$lib/components/Pagination.svelte';
 	import SkeletonTable from '$lib/components/SkeletonTable.svelte';
-	import {
-		editExcuse,
-		EXCUSE_REASON_MIN_LENGTH,
-		listExcuseRequests,
-		quickExcuse,
-		quickExcuseByIds,
-		revokeExcuse,
-		reviewExcuseRequest,
-		type ExcuseFilters
-	} from '$lib/features/excuse/service';
-	import { listSessions } from '$lib/features/session/service';
-	import { listOfferingStudents } from '$lib/features/professor/service';
-	import type { AdminRosterItem } from '$lib/shared/types/admin';	import { isMockMode } from '$lib/api/client';
-	import {
-		ATTACHMENTS_MAX_FILES,
-		uploadAttachments,
-		validateAttachmentFiles,
-	} from '$lib/features/excuse/attachments';
+	import { listExcuseRequests, type ExcuseFilters } from '$lib/features/excuse/service';
+	import { originalLabel, truncated, typeLabel } from '$lib/features/excuse/labels';
+	import { isMockMode } from '$lib/api/client';
 	import { PROFESSOR_COURSES } from '$lib/features/professor/mock';
 	import {
 		initProfessorCourses,
@@ -28,16 +13,15 @@
 	import type { ExcuseInitiatedVia, ExcuseOriginalStatus, ExcuseRequest, ExcuseStatus } from '$lib/shared/types/excuse';
 	import { formatDate } from '$lib/shared/utils/format';
 	import { debounce } from '$lib/shared/utils/debounce';
-	import { describeError } from '$lib/shared/utils/errors';
-	import { trapFocus } from '$lib/shared/actions/focusTrap';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
 	import { onMount } from 'svelte';
+	import ExcuseQuickModal from './components/ExcuseQuickModal.svelte';
+	import ExcuseDetailModal from './components/ExcuseDetailModal.svelte';
 
 	type QueueRow = ExcuseRequest;
 
 	const statusOptions: Array<'All' | ExcuseStatus> = ['All', 'pending', 'approved', 'rejected'];
-	const originalOptions: ExcuseOriginalStatus[] = ['absent', 'late', 'rejected'];
 
 	// Course directory: mock fixtures until the live assignments warm it. The
 	// queue rows already join live course identity in excuse/service.ts, so the
@@ -100,61 +84,13 @@
 	let reloadToken = $state(0);
 
 	let selected = $state<QueueRow | null>(null);
-	let reviewNotes = $state('');
-	let reviewBusy = $state(false);
-	let reviewError = $state<string | null>(null);
-
 	let quickOpen = $state(false);
-	// Searchable student selection (replaces manual number/name entry).
-	let quickStudentSearch = $state('');
-	let quickSelectedStudent = $state<AdminRosterItem | null>(null);
-	let quickEnrolledCourseCodes = $state<string[]>([]);
-	let quickEnrolledLoading = $state(false);
-	let quickEnrolledError = $state<string | null>(null);
-	let quickRoster = $state<AdminRosterItem[]>([]);
-	let quickRosterLoading = $state(false);
-	let quickRosterError = $state<string | null>(null);
-	let quickCourse = $state('CS101');
-	let quickOriginal = $state<ExcuseOriginalStatus>('absent');
-	let quickReason = $state('');
-	let quickBusy = $state(false);
-	let quickError = $state<string | null>(null);
-	let quickFiles = $state<File[]>([]);
-	let quickFileErrors = $state<string[]>([]);
-	let quickUploading = $state(false);
-	let quickUploadStatus = $state('');
-	// Object urls already uploaded in a prior attempt — kept across retries
-	// so a single failed file never discards the rest.
-	let quickStagedUrls = $state<string[]>([]);
-	// Real sessions for the quick-excuse picker (warmed when the modal
-	// opens). Each carries its offering id so the roster can be loaded for
-	// the selected session.
-	let quickSessions = $state<Array<{ id: number; code: string; offeringId: number }>>([]);
-	let quickSessionId = $state<number | null>(null);
-
-	// Detail-modal edit/revoke for professor-issued rows (quick /
-	// prof_with_evidence carry integer ids; student requests 404 on edit
-	// server-side, so those buttons stay hidden for them).
-	let editMode = $state(false);
-	let editReason = $state('');
-	let editNotes = $state('');
-	let editBusy = $state(false);
-	let editError = $state<string | null>(null);
-	let revokeAsk = $state(false);
-	let revokeBusy = $state(false);
-	let revokeError = $state<string | null>(null);
-
-	const canModify = (row: QueueRow): boolean =>
-		row.status === 'approved' &&
-		(row.initiatedVia === 'quick' || row.initiatedVia === 'prof_with_evidence');
-
 	let notice = $state<string | null>(null);
 
 	// Reset selections the warmed directory invalidates (same convention as
 	// the reports page filters).
 	$effect(() => {
 		if (course !== 'All' && !courseOptions.includes(course)) course = 'All';
-		if (!courseOptions.includes(quickCourse)) quickCourse = courseOptions[0] ?? 'CS101';
 	});
 
 	const searchDebounced = debounce((value: string) => {
@@ -330,331 +266,25 @@
 
 	const openDetail = (row: QueueRow) => {
 		selected = row;
-		reviewNotes = '';
-		reviewError = null;
-		editMode = false;
-		editReason = row.reason;
-		editNotes = row.reviewNotes ?? '';
-		editError = null;
-		revokeAsk = false;
-		revokeError = null;
 	};
 
 	const closeDetail = () => {
-		if (reviewBusy || editBusy || revokeBusy) return;
 		selected = null;
-		reviewNotes = '';
-		reviewError = null;
-		editMode = false;
-		revokeAsk = false;
 	};
 
-	const doReview = async (decision: 'approved' | 'rejected') => {
-		if (!selected || reviewBusy) return;
-		reviewBusy = true;
-		reviewError = null;
-		try {
-			const updated = await reviewExcuseRequest(selected.id, {
-				status: decision,
-				review_notes: reviewNotes || undefined
-			});
-			selected = updated;
-			notice =
-				decision === 'approved'
-					? `Approved — ${updated.studentName} is now excused (was ${originalLabel(updated.originalStatus)}).`
-					: `Rejected — ${updated.studentName} keeps ${originalLabel(updated.originalStatus)} status.`;
-			reloadToken += 1;
-		} catch (error) {
-			reviewError = describeError(error, 'Review failed.');
-		} finally {
-			reviewBusy = false;
-		}
+	const handleDetailUpdated = (updated: ExcuseRequest, message: string) => {
+		selected = updated;
+		notice = message;
+		reloadToken += 1;
 	};
 
-	const openQuick = () => {
-		quickOpen = true;
-		quickError = null;
-		quickFiles = [];
-		quickFileErrors = [];
-		quickStagedUrls = [];
-		quickUploadStatus = '';
-		quickStudentSearch = '';
-		quickSelectedStudent = null;
-		quickRoster = [];
-		quickEnrolledCourseCodes = [];
-		quickEnrolledLoading = false;
-		quickEnrolledError = null;
-		quickRosterError = null;
-		// Warm real sessions so the excuse attaches to an actual session id.
-		// Each carries its offering id so the roster can be loaded for the
-		// selected session (searchable student selector, no manual names).
-		void listSessions({ size: 50 })
-			.then(({ items }) => {
-				if (items.length === 0) return;
-				quickSessions = items.map((item) => ({
-					id: item.id,
-					code: item.sessionCode,
-					offeringId: item.offeringId,
-				}));
-				if (quickSessionId === null || !quickSessions.some((s) => s.id === quickSessionId)) {
-					quickSessionId = quickSessions[0].id;
-				}
-			})
-			.catch(() => undefined);
-	};
-
-	// Load the offering roster whenever the selected session changes, so the
-	// student selector never offers students outside that offering.
-	$effect(() => {
-		if (!quickOpen || quickSessionId === null) return;
-		const session = quickSessions.find((s) => s.id === quickSessionId);
-		if (!session) return;
-		let cancelled = false;
-		quickRosterLoading = true;
-		quickRosterError = null;
-		quickRoster = [];
-		quickSelectedStudent = null;
-		void listOfferingStudents(session.offeringId, { size: 100 })
-			.then(({ items }) => {
-				if (cancelled) return;
-				quickRoster = items;
-				if (items.length === 1) quickSelectedStudent = items[0];
-			})
-			.catch(() => {
-				if (!cancelled) quickRosterError = 'Could not load students for this session.';
-			})
-			.finally(() => {
-				if (!cancelled) quickRosterLoading = false;
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
-
-	// Retrieve the selected student's enrolled courses from actual enrollment
-	// records (one roster lookup per offering the professor is assigned to).
-	// The result drives the grouped course picker (enrolled vs. other).
-	$effect(() => {
-		const student = quickSelectedStudent;
-		if (!quickOpen) return;
-		if (student === null || student.id === undefined) {
-			quickEnrolledCourseCodes = [];
-			quickEnrolledLoading = false;
-			quickEnrolledError = null;
-			return;
-		}
-		let cancelled = false;
-		quickEnrolledLoading = true;
-		quickEnrolledError = null;
-		void (async () => {
-			try {
-				if (professorState.courses.length === 0 && !isMockMode()) {
-					await initProfessorCourses();
-				}
-				if (cancelled) return;
-				const courseList =
-					professorState.courses.length > 0
-						? professorState.courses.map((c) => ({
-								offeringId: c.offeringId,
-								courseCode: c.courseCode,
-							}))
-						: directory.map((c) => ({
-								offeringId: c.offeringId,
-								courseCode: c.courseCode,
-							}));
-				const offeringIds = [...new Set(courseList.map((c) => c.offeringId))];
-				const enrolled = new Set<string>();
-				await Promise.all(
-					offeringIds.map(async (offeringId) => {
-						try {
-							const { items } = await listOfferingStudents(offeringId, { size: 100 });
-							if (items.some((row) => row.id === student.id || row.studentId === student.studentId)) {
-								const course = courseList.find((c) => c.offeringId === offeringId);
-								if (course) enrolled.add(course.courseCode);
-							}
-						} catch {
-							// Ignore per-offering failures; other offerings still resolve.
-						}
-					})
-				);
-				if (cancelled) return;
-				const sorted = [...enrolled].sort();
-				quickEnrolledCourseCodes = sorted;
-				if (sorted.length > 0) {
-					quickCourse = sorted[0];
-				}
-			} catch {
-				if (!cancelled) quickEnrolledError = 'Could not load enrolled courses for this student.';
-			} finally {
-				if (!cancelled) quickEnrolledLoading = false;
-			}
-		})();
-		return () => {
-			cancelled = true;
-		};
-	});
-
-	const quickCourseOfferingIds = $derived(
-		new Set(
-			(professorState.courses.length > 0
-				? professorState.courses
-				: directory.map((c) => ({ offeringId: c.offeringId, courseCode: c.courseCode }))
-			)
-				.filter((c) => c.courseCode === quickCourse)
-				.map((c) => c.offeringId)
-		)
-	);
-	const quickVisibleSessions = $derived(
-		quickSessions.filter((s) =>
-			quickCourseOfferingIds.size === 0 ? true : quickCourseOfferingIds.has(s.offeringId)
-		)
-	);
-
-	$effect(() => {
-		const sessions = quickVisibleSessions;
-		if (sessions.length === 0) return;
-		if (!sessions.some((s) => s.id === quickSessionId)) {
-			quickSessionId = sessions[0].id;
-		}
-	});
-
-	const closeQuick = () => {
-		if (quickBusy) return;
+	const handleQuickCreated = (studentName: string) => {
 		quickOpen = false;
-		quickError = null;
+		notice = `Quick-excused ${studentName} — approved immediately.`;
+		status = 'approved';
+		currentPage = 1;
+		reloadToken += 1;
 	};
-
-	const onQuickFiles = (list: FileList | null) => {
-		if (!list) return;
-		const { valid, errors } = validateAttachmentFiles([...quickFiles, ...Array.from(list)]);
-		quickFiles = valid;
-		quickFileErrors = errors;
-	};
-
-	const doQuickExcuse = async () => {
-		if (quickBusy) return;
-		quickBusy = true;
-		quickError = null;
-		try {
-			const offering = directory.find((c) => c.courseCode === quickCourse);
-			const picked = quickSessions.find((s) => s.id === quickSessionId) ?? null;
-			if (quickSelectedStudent === null || quickSelectedStudent.id === undefined) {
-				throw new Error('Select a student before submitting.');
-			}
-			// Files upload first via the D24 presigned flow; their object urls
-			// ride along so the created row mirrors them (Path B). Reason-only
-			// stays Path A. Partial failures keep prior successes staged and
-			// leave only failed files for retry.
-			let attachmentUrls = [...quickStagedUrls];
-			if (quickFiles.length > 0) {
-				quickUploading = true;
-				quickUploadStatus = '';
-				try {
-					const result = await uploadAttachments(quickFiles, {
-						onProgress: (done, total) => {
-							quickUploadStatus = `Uploading evidence ${done}/${total}…`;
-						},
-					});
-					attachmentUrls = [...attachmentUrls, ...result.ok];
-					if (result.failed.length > 0) {
-						quickStagedUrls = attachmentUrls;
-						quickFiles = result.failed.map((f) => f.file);
-						quickFileErrors = result.failed.map((f) => f.message);
-						quickError =
-							'Some files failed to upload — retry or remove them. Already-uploaded files are kept.';
-						return;
-					}
-					quickFiles = [];
-					quickFileErrors = [];
-				} finally {
-					quickUploading = false;
-					quickUploadStatus = '';
-				}
-			}
-			await quickExcuseByIds(
-				picked?.id ?? offering?.offeringId ?? 1,
-				quickSelectedStudent.id as number,
-				quickReason,
-				attachmentUrls,
-				{
-					studentNumber: quickSelectedStudent.studentId,
-					studentName: quickSelectedStudent.name,
-					section: quickSelectedStudent.section ?? undefined,
-				}
-			);
-			const selectedName = quickSelectedStudent?.name ?? 'student';
-			quickOpen = false;
-			quickStudentSearch = '';
-			quickSelectedStudent = null;
-			quickReason = '';
-			quickFiles = [];
-			quickFileErrors = [];
-			quickStagedUrls = [];
-			notice = `Quick-excused ${selectedName} — approved immediately.`;
-			status = 'approved';
-			currentPage = 1;
-			reloadToken += 1;
-		} catch (error) {
-			quickError = describeError(error, 'Quick-excuse failed.');
-		} finally {
-			quickBusy = false;
-		}
-	};
-
-	const doEditExcuse = async () => {
-		if (!selected || editBusy) return;
-		editBusy = true;
-		editError = null;
-		try {
-			const updated = await editExcuse(selected, {
-				reason: editReason,
-				reviewNotes: editNotes
-			});
-			selected = updated;
-			editMode = false;
-			notice = `Excuse #${updated.id} updated.`;
-			reloadToken += 1;
-		} catch (error) {
-			editError = describeError(error, 'Edit failed.');
-		} finally {
-			editBusy = false;
-		}
-	};
-
-	const doRevokeExcuse = async () => {
-		if (!selected || revokeBusy) return;
-		revokeBusy = true;
-		revokeError = null;
-		try {
-			const result = await revokeExcuse(selected);
-			selected = { ...selected, status: 'rejected' };
-			revokeAsk = false;
-			notice =
-				result.revertedTo !== null
-					? `Excuse #${selected.id} revoked — record reverted to ${result.revertedTo}.`
-					: `Excuse #${selected.id} revoked.`;
-			reloadToken += 1;
-		} catch (error) {
-			revokeError = describeError(error, 'Revoke failed.');
-		} finally {
-			revokeBusy = false;
-		}
-	};
-
-	const typeLabel = (row: QueueRow): string =>
-		row.initiatedVia === 'quick'
-			? 'Quick'
-			: row.initiatedVia === 'prof_with_evidence'
-				? 'With evidence'
-				: 'Student request';
-
-	// Live rows carry no pre-excuse status (no professor-visible source), so
-	// they read `unknown` — render an em dash rather than a guessed value.
-	const originalLabel = (value: ExcuseOriginalStatus): string =>
-		value === 'unknown' ? '—' : value;
-
-	const truncated = (value: string, max = 64): string =>
-		value.length > max ? `${value.slice(0, max - 1)}…` : value;
 </script>
 
 <div class="excuses">
@@ -664,7 +294,7 @@
 			<p class="muted">Review queue for your courses · {rangeText}</p>
 			<p class="muted">Student requests need your review — quick-excuses approve immediately (D21).</p>
 		</div>
-		<button class="btn btn-primary" type="button" onclick={openQuick}>New excuse</button>
+		<button class="btn btn-primary" type="button" onclick={() => (quickOpen = true)}>New excuse</button>
 	</header>
 
 	{#if notice}
@@ -1037,388 +667,14 @@
 	{/if}
 </div>
 
-{#if selected}
-	<div class="overlay" role="presentation">
-		<div
-			class="modal"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="excuse-title"
-			tabindex="-1"
-			use:trapFocus={{ onEscape: closeDetail }}
-		>
-			<h2 id="excuse-title">Excuse #{selected.id} — {selected.studentName}</h2>
-			<p class="modal-sub">
-				{selected.studentNumber} · {selected.courseCode} · Session {selected.sessionCode} ·
-				{formatDate(selected.sessionDate)}
-			</p>
-			<dl class="detail">
-				<div>
-					<dt>Type</dt>
-					<dd>{typeLabel(selected)} (initiated via {selected.initiatedVia})</dd>
-				</div>
-				<div>
-					<dt>Original status</dt>
-					<dd>{originalLabel(selected.originalStatus)} → excused on approve (D22)</dd>
-				</div>
-				<div>
-					<dt>Reason</dt>
-					<dd>{selected.reason}</dd>
-				</div>
-				<div>
-					<dt>Evidence</dt>
-					<dd>
-						{#if selected.attachmentNames.length === 0}
-							None attached
-						{:else}
-							<ul class="files">
-								{#each selected.attachmentNames as name (name)}
-									<li>
-										{#if /^(https?:|mock:|file:|\/)/i.test(name)}
-											<a href={name} target="_blank" rel="noopener">{name.split('/').pop() ?? name}</a>
-										{:else}
-											{name}
-										{/if}
-									</li>
-								{/each}
-							</ul>
-						{/if}
-					</dd>
-				</div>
-				<div>
-					<dt>Status</dt>
-					<dd><span class="status status-{selected.status}">{selected.status}</span></dd>
-				</div>
-				{#if selected.reviewedByName}
-					<div>
-						<dt>Reviewed by</dt>
-						<dd>
-							{selected.reviewedByName}
-							{#if selected.reviewedAt}
-								· {formatDate(selected.reviewedAt)}
-							{/if}
-						</dd>
-					</div>
-				{/if}
-				{#if selected.reviewNotes}
-					<div>
-						<dt>Review notes</dt>
-						<dd>{selected.reviewNotes}</dd>
-					</div>
-				{/if}
-			</dl>
+<ExcuseDetailModal row={selected} onclose={closeDetail} onupdated={handleDetailUpdated} />
 
-			{#if selected.status === 'pending'}
-				<label class="form-label" for="review-notes">Review notes (required to reject)</label>
-				<textarea
-					id="review-notes"
-					class="form-input area"
-					rows={3}
-					placeholder="e.g. Legitimate medical reason / Insufficient evidence…"
-					bind:value={reviewNotes}
-				></textarea>
-				{#if reviewError}
-					<p class="error">{reviewError}</p>
-				{/if}
-				<div class="modal-actions">
-					<button class="btn btn-ghost" type="button" disabled={reviewBusy} onclick={closeDetail}>
-						Close
-					</button>
-					<button
-						class="btn btn-danger"
-						type="button"
-						disabled={reviewBusy}
-						onclick={() => void doReview('rejected')}
-					>
-						{reviewBusy ? 'Working…' : 'Reject'}
-					</button>
-					<button
-						class="btn btn-primary"
-						type="button"
-						disabled={reviewBusy}
-						onclick={() => void doReview('approved')}
-					>
-						{reviewBusy ? 'Working…' : 'Approve'}
-					</button>
-				</div>
-			{:else}
-				{#if canModify(selected)}
-					{#if editMode}
-						<label class="form-label" for="edit-reason">Reason (min {EXCUSE_REASON_MIN_LENGTH} chars)</label>
-						<textarea
-							id="edit-reason"
-							class="form-input area"
-							rows={3}
-							bind:value={editReason}
-						></textarea>
-						<label class="form-label" for="edit-notes">Review notes</label>
-						<textarea
-							id="edit-notes"
-							class="form-input area"
-							rows={2}
-							placeholder="Optional context for the change…"
-							bind:value={editNotes}
-						></textarea>
-						{#if editError}
-							<p class="error">{editError}</p>
-						{/if}
-						<div class="modal-actions">
-							<button
-								class="btn btn-ghost"
-								type="button"
-								disabled={editBusy}
-								onclick={() => {
-									editMode = false;
-									editReason = selected?.reason ?? '';
-									editNotes = selected?.reviewNotes ?? '';
-									editError = null;
-								}}
-							>
-								Cancel
-							</button>
-							<button
-								class="btn btn-primary"
-								type="button"
-								aria-busy={editBusy}
-								disabled={editBusy}
-								onclick={() => void doEditExcuse()}
-							>
-								{editBusy ? 'Saving…' : 'Save'}
-							</button>
-						</div>
-					{:else if revokeAsk}
-						<p class="modal-sub">
-							Revoke this excuse? The attendance record reverts to its original
-							status. This cannot be undone from here.
-						</p>
-						{#if revokeError}
-							<p class="error">{revokeError}</p>
-						{/if}
-						<div class="modal-actions">
-							<button
-								class="btn btn-ghost"
-								type="button"
-								disabled={revokeBusy}
-								onclick={() => {
-									revokeAsk = false;
-									revokeError = null;
-								}}
-							>
-								Cancel
-							</button>
-							<button
-								class="btn btn-danger"
-								type="button"
-								disabled={revokeBusy}
-								onclick={() => void doRevokeExcuse()}
-							>
-								{revokeBusy ? 'Revoking…' : 'Revoke excuse'}
-							</button>
-						</div>
-					{:else}
-						{#if revokeError}
-							<p class="error">{revokeError}</p>
-						{/if}
-						<div class="modal-actions">
-							<button class="btn btn-ghost" type="button" onclick={closeDetail}>Close</button>
-							<button
-								class="btn btn-secondary"
-								type="button"
-								onclick={() => {
-									editMode = true;
-									editError = null;
-								}}
-							>
-								Edit
-							</button>
-							<button
-								class="btn btn-danger"
-								type="button"
-								onclick={() => {
-									revokeAsk = true;
-									revokeError = null;
-								}}
-							>
-								Revoke
-							</button>
-						</div>
-					{/if}
-				{:else}
-					<div class="modal-actions">
-						<button class="btn btn-ghost" type="button" onclick={closeDetail}>Close</button>
-					</div>
-				{/if}
-			{/if}
-		</div>
-	</div>
-{/if}
-
-{#if quickOpen}
-	<div class="overlay" role="presentation">
-		<div
-			class="modal"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="quick-title"
-			tabindex="-1"
-			use:trapFocus={{ onEscape: closeQuick }}
-		>
-			<h2 id="quick-title">New quick-excuse (Path A)</h2>
-			<p class="modal-sub">Approves immediately — for direct-knowledge cases. Min {EXCUSE_REASON_MIN_LENGTH}-char reason.</p>
-			<div class="quick-grid">
-				<div class="field">
-					<label class="form-label" for="quick-student-search">Student</label>
-					<input
-						id="quick-student-search"
-						class="form-input"
-						type="search"
-						placeholder="Search by name or student number"
-						bind:value={quickStudentSearch}
-						disabled={quickRosterLoading}
-					/>
-					{#if quickRosterLoading}
-						<p class="modal-sub">Loading students…</p>
-					{:else if quickRosterError}
-						<p class="error">{quickRosterError}</p>
-					{:else if quickRoster.length === 0}
-						<p class="modal-sub">No students in this offering.</p>
-					{:else}
-						<select
-							id="quick-student"
-							class="form-input"
-							size={Math.min(6, quickRoster.length)}
-							onchange={(e) => {
-								const id = Number(e.currentTarget.value);
-								quickSelectedStudent =
-									quickRoster.find((s) => s.id === id) ?? null;
-							}}
-						>
-							{#each quickRoster.filter((s) => {
-								const q = quickStudentSearch.trim().toLowerCase();
-								if (!q) return true;
-								return (
-									s.name.toLowerCase().includes(q) ||
-									s.studentId.toLowerCase().includes(q)
-								);
-							}) as student (student.id ?? student.studentId)}
-								<option
-									value={student.id}
-									selected={quickSelectedStudent?.id === student.id}
-								>
-									{student.name} · {student.studentId}
-									{student.section ? ` · ${student.section}` : ''}
-								</option>
-							{/each}
-						</select>
-						{#if quickSelectedStudent}
-							<p class="modal-sub">
-								Selected: {quickSelectedStudent.name} ({quickSelectedStudent.studentId})
-								{quickSelectedStudent.section ? ` · Section ${quickSelectedStudent.section}` : ''}
-							</p>
-						{/if}
-					{/if}
-				</div>
-				<div class="field">
-					<label class="form-label" for="quick-course">Course</label>
-					{#if quickEnrolledLoading}
-						<p class="modal-sub" role="status">Loading enrolled courses…</p>
-					{/if}
-					{#if quickEnrolledError}
-						<p class="error">{quickEnrolledError}</p>
-					{/if}
-					<select id="quick-course" class="form-input" bind:value={quickCourse}>
-						{#each [...quickEnrolledCourseCodes, ...courseOptions.filter((c) => !quickEnrolledCourseCodes.includes(c))] as option (option)}
-							<option value={option}>{option}</option>
-						{/each}
-					</select>
-				</div>
-			{#if quickSessions.length > 0}
-				<div class="field">
-					<label class="form-label" for="quick-session">Session</label>
-					<select
-						id="quick-session"
-						class="form-input"
-						bind:value={quickSessionId}
-					>
-						{#each quickVisibleSessions as session (session.id)}
-							<option value={session.id}>#{session.id} · {session.code}</option>
-						{/each}
-					</select>
-				</div>
-			{/if}
-			<div class="field">
-				<label class="form-label" for="quick-original">Original status</label>
-					<select id="quick-original" class="form-input" bind:value={quickOriginal}>
-						{#each originalOptions as option (option)}
-							<option value={option}>{option}</option>
-						{/each}
-					</select>
-				</div>
-			</div>
-			<label class="form-label" for="quick-reason">Reason (min {EXCUSE_REASON_MIN_LENGTH} chars)</label>
-			<textarea
-				id="quick-reason"
-				class="form-input area"
-				rows={3}
-				placeholder="e.g. Student informed me after class…"
-				bind:value={quickReason}
-			></textarea>
-			<label class="form-label" for="quick-files">Evidence (optional — with files this files as with-evidence)</label>
-			<input
-				id="quick-files"
-				class="form-input"
-				type="file"
-				multiple
-				accept=".pdf,.jpg,.jpeg,.png,.heic"
-				disabled={quickBusy}
-				onchange={(e) => onQuickFiles(e.currentTarget.files)}
-			/>
-			{#if quickFiles.length > 0}
-				<ul class="files">
-					{#each quickFiles as file, i (file.name + file.size)}
-						<li>
-							<span>{file.name} · {(file.size / 1024).toFixed(0)} KB</span>
-							<button
-								class="link-btn"
-								type="button"
-								disabled={quickBusy}
-								onclick={() => (quickFiles = quickFiles.filter((_, j) => j !== i))}
-							>
-								Remove
-							</button>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-			{#each quickFileErrors as message (message)}
-				<p class="error">{message}</p>
-			{/each}
-			{#if quickStagedUrls.length > 0 && quickFiles.length > 0}
-				<p class="modal-sub" role="status">{quickStagedUrls.length} file{quickStagedUrls.length === 1 ? '' : 's'} uploaded — retry the remaining.</p>
-			{/if}
-			{#if quickUploading}
-				<p class="modal-sub" role="status">{quickUploadStatus || 'Uploading evidence…'}</p>
-			{/if}
-			{#if quickError}
-				<p class="error">{quickError}</p>
-			{/if}
-			<div class="modal-actions">
-				<button class="btn btn-ghost" type="button" disabled={quickBusy} onclick={closeQuick}>
-					Cancel
-				</button>
-				<button
-					class="btn btn-primary"
-					type="button"
-					aria-busy={quickBusy}
-					disabled={quickBusy}
-					onclick={() => void doQuickExcuse()}
-				>
-					{quickBusy ? 'Saving…' : 'Excuse now'}
-				</button>
-			</div>
-		</div>
-	</div>
-{/if}
+<ExcuseQuickModal
+	bind:open={quickOpen}
+	{directory}
+	{courseOptions}
+	oncreated={handleQuickCreated}
+/>
 
 <style>
 	.excuses {
@@ -1548,12 +804,6 @@
 		color: var(--text-secondary);
 	}
 
-	.area {
-		width: 100%;
-		resize: vertical;
-		margin-top: 0.5rem;
-	}
-
 	.filter-actions {
 		margin-top: 1rem;
 		display: flex;
@@ -1596,6 +846,19 @@
 	}
 
 	.btn-ghost:hover:not(:disabled) {
+		background: var(--bg-hover);
+	}
+
+	/* The modals are child components, so the scoped .btn-ghost rule above
+	 * cannot reach their Cancel/Close buttons. Keep the same outlined ghost
+	 * treatment through the dialogs' unique class. */
+	:global(.excuse-modal .btn-ghost) {
+		background: var(--bg-card);
+		border-color: var(--border-strong);
+		color: var(--brand);
+	}
+
+	:global(.excuse-modal .btn-ghost:hover:not(:disabled)) {
 		background: var(--bg-hover);
 	}
 
@@ -1723,106 +986,6 @@
 		clip: rect(0, 0, 0, 0);
 	}
 
-	.overlay {
-		position: fixed;
-		inset: 0;
-		z-index: 100;
-		background: var(--overlay);
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 1rem;
-	}
-
-	.modal {
-		width: 100%;
-		max-width: 560px;
-		max-height: 90vh;
-		overflow-y: auto;
-		background: var(--bg-card);
-		border-radius: 12px;
-		box-shadow: var(--shadow-lg);
-		padding: 1.5rem;
-	}
-
-	.modal h2 {
-		margin: 0 0 0.25rem;
-		font-size: 1.125rem;
-		color: var(--text);
-	}
-
-	.modal-sub {
-		margin: 0 0 1rem;
-		font-size: 0.875rem;
-		color: var(--text-muted);
-	}
-
-	.detail {
-		margin: 0 0 1rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-	}
-
-	.detail div {
-		display: grid;
-		grid-template-columns: 140px 1fr;
-		gap: 0.75rem;
-	}
-
-	.detail dt {
-		font-size: 0.8125rem;
-		font-weight: 600;
-		color: var(--text-muted);
-	}
-
-	.detail dd {
-		margin: 0;
-		font-size: 0.9375rem;
-		color: var(--text);
-	}
-
-	.files {
-		margin: 0;
-		padding-left: 1.25rem;
-	}
-
-	.files li {
-		margin-bottom: 0.25rem;
-	}
-
-	.link-btn {
-		border: 0;
-		background: none;
-		padding: 0;
-		margin-left: 0.5rem;
-		color: var(--accent);
-		font: inherit;
-		font-weight: 600;
-		cursor: pointer;
-		text-decoration: underline;
-	}
-
-	.link-btn:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-
-	.modal-actions {
-		display: flex;
-		gap: 0.75rem;
-		justify-content: flex-end;
-		margin-top: 1rem;
-		flex-wrap: wrap;
-	}
-
-	.quick-grid {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 1rem;
-		margin-bottom: 1rem;
-	}
-
 	@media (max-width: 900px) {
 		.filter-grid {
 			grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1834,12 +997,7 @@
 			flex-direction: column;
 		}
 
-		.filter-grid,
-		.quick-grid {
-			grid-template-columns: 1fr;
-		}
-
-		.detail div {
+		.filter-grid {
 			grid-template-columns: 1fr;
 		}
 	}
