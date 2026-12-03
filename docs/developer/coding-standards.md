@@ -510,6 +510,7 @@ Svelte 5 runes are **forced on** via `vite.config.ts`. Write all reactive code u
 - Events: use callback props (`onAction`), not `createEventDispatcher`.
 - Slots: use `{@render children()}` (Svelte 5 snippet API), not `<slot>`.
 - CSS: scoped by default; use `:global()` only when necessary. Canonical controls live in `src/lib/shared/theme.css` (`.btn` family, `.form-input`, `.error-banner`); pages keep only documented context variants instead of re-declaring them.
+- Placement: cross-feature UI in `src/lib/components/`, reusable domain UI in `features/<slice>/components/`, and **page-only** steps/dialogs in a route-local `components/` dir beside the page (`src/routes/student/scan/components/`, `src/routes/professor/excuse-requests/components/` — ADR-096). A page that grows past one screen keeps orchestration (state machine, requests, timers, URL sync, the window-level Escape handler) and passes callbacks down; it does not accumulate markup for its steps.
 
 ### 2.5 File Organization (Feature Slices)
 

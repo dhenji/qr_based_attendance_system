@@ -2466,3 +2466,33 @@
   - **No contract change.** `SessionPlanRead.attendance_attempt_limit_default` still reports the stored value or the env default; no migration; attempt-counter semantics unchanged.
 - **Alternatives considered:** switching session creation to the read-only lookup and deleting the seeding variant (rejected: larger diff, and the POST may seed); deleting `_stored_settings`' seeding outright (rejected: it is the settings page's initialization behavior and `test_settings_patch_persists` reads back through it).
 - **Known test-environment note:** the counter tests that seed without committing fail on the optional Postgres leg (the UPSERT's separate connection cannot see uncommitted seed rows; SQLite's `StaticPool` shares one connection and masks this). Pre-existing at the time of this ADR; the characterization test for the connection-bound path commits its seed first.
+
+### ADR-096: Route-Local Components for Oversized Pages
+
+- **Decision:** A page that grows past one screen of markup moves its step and
+  dialog sections into a route-local `components/` directory beside its
+  `+page.svelte` — `frontend/src/routes/student/scan/components/` and
+  `frontend/src/routes/professor/excuse-requests/components/`. The page keeps
+  orchestration: the step state machine, network calls, timers, URL sync, and
+  the single window-level Escape handler. Children are presentational and
+  receive callbacks. Logic that outlives the page moves into its feature slice
+  (`features/sync/outbox.svelte.ts` wraps the existing IndexedDB queue;
+  `features/excuse/labels.ts` owns the queue's display labels).
+  `lib/components/` stays reserved for cross-feature shared components.
+- **Date:** 2026-12-03
+- **Status:** Accepted
+- **Context:** `student/scan/+page.svelte` (2045 lines) and
+  `professor/excuse-requests/+page.svelte` (1846 lines) mixed markup, styles,
+  and orchestration. Filing the pieces under `lib/features/` would have implied
+  reuse that does not exist and pushed page-only state into a slice.
+- **Consequences:** Each dialog owns exactly one error slot (page `loadError`,
+  detail `reviewError`, quick modal `quickError`, edit form `editError`, revoke
+  confirm `revokeError`), so a failure cannot leak between dialogs. Edit and
+  revoke render inline inside the detail dialog, keeping one focus trap.
+  Scoped CSS does not cross component boundaries, so the page-level
+  `.btn-ghost` override is repeated once as
+  `:global(.excuse-modal .btn-ghost)` rather than in four components. The
+  outbox controller is a UI wrapper over `features/sync/service.ts` and never a
+  second queue; it owns the pending/rejected counters, drain guard, retry
+  timer, and a `disposed` flag so a drain that finishes after unmount cannot
+  reschedule itself.

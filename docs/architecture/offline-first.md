@@ -189,6 +189,25 @@ retry_delay = min(30s * 2^retry_count, 30 minutes)
   row starts at 0). The counter is what trips `max_attempts` into terminal
   rejection, so resetting it on each sync would defeat the cap.
 
+### Page Outbox Controller
+
+`frontend/src/lib/features/sync/outbox.svelte.ts::createOutboxController()` is
+the scan page's reactive view of `attendance_queue`:
+
+- Exposes `pendingCount`, `rejectedItems`, and `flushing`, plus `refresh()`,
+  `flushNow()`, `retryRejected(id)`, `discardRejected(id)`,
+  `ensureBackgroundSync()`, and `dispose()`.
+- `flushNow()` is guarded per controller; when the drain reports
+  `failed > 0` it re-reads the queue and schedules the next attempt with
+  `retryDelayMs(worstAttempts)`.
+- It is a UI wrapper, not a second queue: every read and write goes through
+  `service.ts`. `dispose()` (called from the page's `onDestroy`) sets a
+  `disposed` flag, so a drain that resolves after unmount cannot reschedule
+  itself.
+- The route renders it through `ScanQueueBanner.svelte` (pending banner,
+  terminal-rejection card); queued/success receipts are in
+  `ScanResultOverlays.svelte`.
+
 ### Clock Skew
 
 `scanned_at` is device time and is never trusted for authorization; the
