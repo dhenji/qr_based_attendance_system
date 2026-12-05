@@ -34,7 +34,7 @@ components live in a route-local `components/` directory beside the page (see
 | `Toast` | Toast notifications |
 | `Turnstile` | Cloudflare Turnstile widget |
 
-Tests are co-located (`*.test.ts`) next to the component where present.
+Tests are co-located (`<ComponentName>.svelte.test.ts`) next to the component where present.
 
 ## Shared support modules
 
