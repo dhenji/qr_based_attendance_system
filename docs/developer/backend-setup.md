@@ -1,6 +1,6 @@
 # Backend Setup Guide
 
-> Copy-pasteable commands only. Prerequisites: Docker, Python 3.12+, Node 22.22.2+.
+> Copy-pasteable commands only. Prerequisites: Docker, Python 3.12, Node 22.22.2+.
 
 ---
 

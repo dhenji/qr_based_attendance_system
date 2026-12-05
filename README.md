@@ -198,7 +198,7 @@ The MediaPipe face-landmark model and its WASM runtime are vendored under
 
 ## Prerequisites
 
-- Python 3.12+
+- Python 3.12 (CI and Docker pin 3.12; the pinned mediapipe 0.10.x has no Python 3.13 wheels)
 - Node.js 22.22.2+ (`frontend/package.json` engines; `.npmrc` sets `engine-strict=true`)
 - Docker & Docker Compose (for Option A)
 

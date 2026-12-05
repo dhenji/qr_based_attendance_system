@@ -6,7 +6,7 @@ For controlled live demonstrations only. This is **not** a production deployment
 
 Core tooling (from README):
 
-- Python 3.12+
+- Python 3.12
 - Node.js 22.22.2+ (`.npmrc` sets `engine-strict=true`)
 - Docker & Docker Compose (required for this workflow)
 - Git
