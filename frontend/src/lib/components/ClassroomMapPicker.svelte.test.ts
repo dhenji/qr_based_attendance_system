@@ -53,8 +53,7 @@ describe('ClassroomMapPicker', () => {
 
 	it('sets gpsError and leaves coords unchanged on coarse rejection', async () => {
 		const onChange = vi.fn();
-		const err = new Error('too low');
-		(err as any).message = 'Unable to get a sufficiently accurate location.';
+		const err = new Error('Unable to get a sufficiently accurate location.');
 		vi.mocked(requestBestPosition).mockRejectedValue(err);
 		render(ClassroomMapPicker, { props: { lat: 5, lng: 6, onChange } });
 		// wait for mount
