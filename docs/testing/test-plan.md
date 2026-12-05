@@ -423,18 +423,17 @@ migration, never the model**.
 
 | Not gated | Why | Where it is verified instead |
 | --- | --- | --- |
-| Coverage threshold | enforced in CI at 11/7/5/13 (statements/branches/functions/lines) via `vite.config.ts` | run on demand with `npm run test:coverage` |
+| Backend coverage threshold | `--cov` is deliberately absent from `pytest.ini`'s `addopts`; no number is enforced | run on demand with `--cov=src/features --cov=src/shared --cov=src/core` |
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
 | Backup pipeline | host needs `openssl enc` with AEAD (`-aes-256-gcm`) | `performance-benchmarks.md` §7 — currently environment-blocked |
-| Frontend runtime tests | Vitest 5 + @testing-library/svelte + jsdom; 258 co-located `*.test.ts` cases in 34 files plus `src/testing/` helpers | `npm run test` / `npm run test:coverage` |
-| Linting / formatting | none configured in the repo | manual |
+| Frontend E2E tests | no Playwright suite yet; Vitest covers 324 unit/component cases in 38 files (thresholds 20/16/15/23) | manual |
 
-CI **reports**; it only blocks a merge once all three jobs are added as required
+CI **reports**; it only blocks a merge once all four jobs are added as required
 status checks in branch protection, which is repository settings rather than a
 tracked file. `main` is not protected as of 2026-10-05: GitHub gates branch
 protection and rulesets behind a paid plan on private repositories
-(`GET /branches/main/protection` returns 403 on this repo), so the three checks
+(`GET /branches/main/protection` returns 403 on this repo), so the four checks
 are advisory until that changes.
 
 ---

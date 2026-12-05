@@ -1,3 +1,14 @@
+"""Course templates, offerings, meetings/components, assignments, and enrollment.
+
+A `Course` is a reusable template; a `CourseOffering` binds it to a program,
+year level, academic year, and section. Weekly hours follow one rule:
+`shared/schedule.py` measures the offering's active components and the total
+must equal the course's `units × 60` exactly (D79). The same math gates
+offering activation and session opening. Professor assignments are
+effective-dated, and a primary assignment may not overlap another primary on
+the same offering.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence

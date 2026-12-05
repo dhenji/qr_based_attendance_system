@@ -1,3 +1,14 @@
+"""Credential lifecycle: registration, login, OTP, recovery, MFA, and lockout.
+
+Login is password plus OTP. The OTP is rate-limited per email and per IP, and
+`verify_otp` also enforces a persisted per-code attempt cap. Wrong passwords
+escalate through the configured lockout table and promote to a permanent lock
+once the table is exhausted; lockout bookkeeping commits on its own session so
+the counter survives the 400 that reports it (ADR-064). Super-admin recovery
+uses a single-use break-glass code instead of a security question; the
+security-question flow itself is ADR-056.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -185,6 +196,13 @@ async def _lockout_transaction() -> AsyncIterator[AsyncSession]:
 
 
 def _escalation_minutes(settings: Settings, level: int) -> int:
+    """Pick the lockout duration for a level from the escalation table.
+
+    The table is parsed from `LOCKOUT_ESCALATION_MINUTES`; malformed entries
+    are skipped, an empty table falls back to `LOCKOUT_DURATION_MINUTES`, and
+    levels past the end reuse the last entry. Permanent locks are represented
+    by a level beyond the table and never reach this function.
+    """
     raw: str = (settings.lockout_escalation_minutes or "").strip()
     table: list[int] = []
     if raw:
@@ -223,7 +241,12 @@ def _override_active(user: User) -> bool:
 
 
 async def _clear_expired_lockout(user_id: int) -> None:
-    """Release a lock whose window has elapsed, and record the release."""
+    """Release a lock whose window has elapsed, and record the release.
+
+    A level beyond the escalation table is the permanent marker
+    (`_register_failed_attempt` promotes past the table); only an admin release
+    clears it.
+    """
     async with _lockout_transaction() as session:
         stmt = select(User).where(User.id == user_id).with_for_update()
         user: User | None = (await session.execute(stmt)).scalar_one_or_none()

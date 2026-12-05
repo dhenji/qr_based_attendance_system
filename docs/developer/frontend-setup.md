@@ -1,6 +1,6 @@
 # Frontend Setup Guide
 
-> SvelteKit 2 + Svelte 5 (runes mode). Prerequisites: Node 20+, npm 10+.
+> SvelteKit 2 + Svelte 5 (runes mode). Prerequisites: Node 22.22.2+, npm 10+.
 
 ---
 
@@ -301,7 +301,7 @@ npm run check:watch
 
 Frontend unit/component tests use **Vitest 5** + **@testing-library/svelte** + **jsdom**,
 configured in `vite.config.ts` (`environment: 'jsdom'`, setup file
-`src/test-setup.ts`, v8 coverage with thresholds 11/7/5/13). Tests are co-located
+`src/test-setup.ts`, v8 coverage with thresholds 20/16/15/23). Tests are co-located
 as `*.test.ts` next to the source they cover; shared helpers (e.g. `ModalWrapper.svelte`)
 live in `src/testing/`. Vitest imports are explicit (no `globals: true`).
 

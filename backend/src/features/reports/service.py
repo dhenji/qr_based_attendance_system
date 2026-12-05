@@ -1,3 +1,14 @@
+"""Professor-facing report aggregates and CSV exports.
+
+Every read is limited to offerings the professor is actively assigned to
+(`shared/assignments.active_assignment_clause`). Compliance and participation
+come from `shared/rates.attendance_rates`, cohorts from
+`shared/cohorts.cohort_key`, and expected sessions from
+`shared/schedule.term_weeks`; this module composes them rather than
+re-deriving any of the three. CSV export is generated in process; PDF export
+raises `PdfExportUnavailableException` when the optional dependency is absent.
+"""
+
 from __future__ import annotations
 
 import csv

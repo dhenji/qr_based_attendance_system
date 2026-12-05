@@ -1,3 +1,12 @@
+"""Academic program and year-level structure.
+
+Programs own year levels, and each year level carries a `term_structure` of
+`{"terms": [...]}`; derived counts read that key rather than the dict length.
+`course_count` counts distinct offered courses through `course_offerings`
+(D44 moved the program FK there), not courses directly. Archiving flips
+`is_active` only — there is nothing to cascade to.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -429,6 +438,13 @@ class ProgramService:
     async def create_year(
         self, *, program_id: int, payload: YearLevelCreate, actor_id: int | None = None
     ) -> YearLevelRead:
+        """Create a year level under a program.
+
+        The payload's `term_structure` is persisted as a plain dict so every
+        reader can rely on the `{"terms": [...]}` shape; `sort_order` defaults
+        to the year number when omitted. The parent is fetched first so an
+        unknown program is a 404, not a foreign-key error.
+        """
         await self._get_or_404(program_id)
 
         if (

@@ -1,3 +1,13 @@
+"""Student roster administration plus the student's own profile and schedule.
+
+Roster CRUD follows the admin CRUD template: archive/reactivate sync
+`users.is_active`, and a hard delete requires an archived row plus no remaining
+records (the RESTRICT foreign keys are the last line of defence). `get_schedule`
+joins active offerings and meetings and interprets schedule-day letters through
+`_meets_on` (`T`=Tuesday, `H`=Thursday, `U`=Sunday). Face embeddings are read
+through the shared cache for scan verification.
+"""
+
 from __future__ import annotations
 
 import base64

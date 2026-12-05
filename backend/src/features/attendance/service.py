@@ -1,3 +1,15 @@
+"""Attendance scan pipeline, history, review queue, and admin reporting.
+
+`submit_scan` is the single write path. It resolves the student from the
+authenticated user — the payload's `student_number` is comparison-only — then
+applies enrollment, duplicate, geofence, liveness, and face-match checks before
+writing the record. The per-session attempt counter is durable and commits in
+its own transaction, so a scan that fails after consumption still consumes an
+attempt (ADR-092/ADR-093). Review-band face matches keep their computed
+PRESENT/LATE status while being routed to the admin queue through
+`liveness_evidence["review"]`.
+"""
+
 from __future__ import annotations
 
 import base64
@@ -298,6 +310,12 @@ _HISTORY_COUNT_FIELDS: dict[str, str] = {
 
 
 def _pending_review_filter(stmt: Select[Any]) -> Select[Any]:
+    """Filter rows still awaiting review, keyed on the evidence flag.
+
+    The queue must not key on `validation_status == pending`: review-band rows
+    store their computed PRESENT/LATE status so student history reads
+    correctly. `liveness_evidence["review"] == true` is the durable marker.
+    """
     # The admin review queue keys on this predicate (see _load_pending_review).
     # SQLAlchemy renders `== True` as `= true`; keep the comparison unchanged
     # rather than altering the query in a lint-only pass.
@@ -366,6 +384,14 @@ class AttendanceService:
         geofence_review: bool = False,
         accuracy_review: bool = False,
     ) -> tuple[str, str | None, bool, str | None]:
+        """Return ``(status, original_status, needs_review, review_reason)``.
+
+        A face score inside the review band is accepted with its computed
+        PRESENT/LATE status instead of being rejected; `original_status` keeps
+        that value so an admin approval can restore it. Geofence uncertainty
+        and low GPS accuracy can flag the same row without a face review, so
+        the reasons are comma-joined for the reviewer.
+        """
         face_review: bool = self._is_review_band(face_match_score)
         review: bool = face_review or geofence_review or accuracy_review
         computed: str = self._compute_status(db_session, scanned_at)
@@ -448,6 +474,16 @@ class AttendanceService:
         user_id: int,
         idempotency_key: str | None = None,
     ) -> ScanResponse:
+        """Record one attendance scan and return its decided status.
+
+        The student is resolved from `user_id`; `payload.student_number` is only
+        compared (403 `student_number_mismatch`). Enrollment, duplicate,
+        geofence, liveness, and face-match checks run before the write. The
+        attempt counter is consumed in its own committed transaction, so a
+        failure after consumption still spends an attempt (ADR-092/ADR-093).
+        A queued replay with an idempotency key may land after `expires_at`;
+        the same key also deduplicates the request.
+        """
         cache_key: str | None = _idempotency_key_for(
             user_id, payload.session_id, idempotency_key
         )
@@ -1436,6 +1472,12 @@ class AttendanceService:
         )
 
     async def _load_pending_review(self, record_id: int) -> tuple[Attendance, dict]:
+        """Load a record and its evidence, rejecting rows not in the queue.
+
+        Both gates are required: a missing row is 404 and an already-resolved
+        row is 409, so a stale admin tab cannot re-resolve work someone else
+        finished.
+        """
         row: Attendance | None = await self._session.get(Attendance, record_id)
         if row is None:
             raise ReviewNotFoundException(record_id)
@@ -1515,6 +1557,13 @@ class AttendanceService:
         actor_id: int,
         note: str | None = None,
     ) -> ResolveReviewResponse:
+        """Approve or reject a record waiting in the review queue.
+
+        Approval restores the computed PRESENT/LATE status; rejection writes
+        REJECTED and sends a best-effort email as the last step. The reviewer
+        and timestamp are persisted into `liveness_evidence` so the queue and
+        student history agree.
+        """
         row, evidence = await self._load_pending_review(record_id)
 
         if decision not in REVIEW_DECISIONS:

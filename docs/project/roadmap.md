@@ -306,7 +306,7 @@
 **Goal:** End-to-end testing across all portals, security validation, performance benchmarks.
 
 > **Status:** all deliverables landed and measured; suite was 707 collected cases
-> in 45 files at the time of this run (now 760 in 56 — re-check with
+> in 45 files at the time of this run (now 1152 in 92 — re-check with
 > `pytest src/tests -q --collect-only`), green on SQLite and on Postgres. Load: 11.0 req/s over 5 minutes
 > with 30 virtual students, scan p50 18ms / p95 26ms / p99 33ms, zero spurious
 > duplicate rejections. Risk batch: 10,058 rows in 4.2s, identical with
@@ -318,8 +318,9 @@
 > ADR-067 for where the seed and load harness live and why.
 >
 > **Automated since 2026-10-05:** `.github/workflows/ci.yml` gates every push to
-> `main` and every PR on three jobs — the suite on SQLite, `alembic check`
-> against a `postgres:16-alpine` service, and the frontend typecheck (ADR-069).
+> `main` and every PR on four jobs — the suite on SQLite, `alembic check`
+> against a `postgres:16-alpine` service, the frontend typecheck plus Vitest
+> coverage and build, and Ruff lint/format (ADR-069, ADR-094).
 > The drift leg is the load-bearing one: `conftest.py` builds the test schema from
 > the models, so the suite cannot detect migration drift in either direction. The
 > Postgres leg, load harness, and backup pipeline stay manual — see

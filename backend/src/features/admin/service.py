@@ -1,3 +1,14 @@
+"""Admin account management across the users/students/professors join.
+
+The admin roster is three views on one account table: this module owns
+`/admin/users` (the `User` row), while `features.student` and
+`features.professor` own the profile-row views. Role authority lives in
+`shared/user_management_policy.py`: an admin may not create or manage another
+admin/super-admin, and restricted viewers see targets masked. A new account
+gets a temporary password; re-creating an archived login reclaims that row
+instead of duplicating the email (D72/D73).
+"""
+
 from __future__ import annotations
 
 import secrets
@@ -146,6 +157,14 @@ class AdminService:
         viewer_role: UserRole | str | None = None,
         actor_role: UserRole | str | None = None,
     ) -> AdminUserCreateResponse:
+        """Create a login account and attach it to an active roster row.
+
+        Role assignment is checked before anything is written
+        (`can_assign_role`), so an admin cannot mint a peer or a super-admin.
+        A matching inactive row is reclaimed with a fresh temporary password
+        rather than duplicated; the 409 for a live email is the only duplicate
+        error (D72/D73).
+        """
         normalized: str = payload.email.lower()
 
         resolved_actor_role = await self._resolve_actor_role(

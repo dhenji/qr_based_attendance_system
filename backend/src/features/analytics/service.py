@@ -1,3 +1,13 @@
+"""Admin analytics: compliance/participation aggregates, trends, and risk staging.
+
+Every read is scoped by the same `_offerings_stmt` predicate (program, year,
+semester, session type, course ids), so the filter rail and the results cannot
+disagree (ADR-085). Rates come from `shared/rates.attendance_rates` and cohorts
+from `shared/cohorts.cohort_key`; this module composes them rather than
+re-deriving either. Risk rows are keyed to an offering and written by
+`features.analytics.batch`, not by this module.
+"""
+
 from __future__ import annotations
 
 import csv
@@ -75,6 +85,14 @@ def _offerings_stmt(
     semester: str | None,
     course_ids: Sequence[int] | None = None,
 ) -> Select[Any]:
+    """The one offering-scope predicate behind every analytics read.
+
+    Program, year, semester and course filters compose here. There is no
+    `is_active` gate: archived offerings still carry real attendance history
+    and the comparison report must be able to reach them. `list_course_options`
+    and the report reads share this function so the picker cannot offer a
+    combination the reports can never produce (ADR-085).
+    """
     stmt = select(CourseOffering)
     stmt = apply_if(stmt, program_id, lambda v: CourseOffering.program_id == v)
     stmt = apply_if(stmt, year_level_id, lambda v: CourseOffering.year_level_id == v)

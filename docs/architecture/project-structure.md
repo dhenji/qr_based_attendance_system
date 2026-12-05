@@ -144,7 +144,7 @@ attendance-system/
 │   └── presentations/               # Slides + deck (.pptx, .pdf)
 │
 ├── docker-compose.dev.yml             # Local development: PostgreSQL + migrations + backend + frontend (frontend HMR via CHOKIDAR_USEPOLLING)
-├── .github/workflows/ci.yml           # CI: backend suite, alembic drift check, frontend typecheck (ADR-069)
+├── .github/workflows/ci.yml           # CI: backend suite, alembic drift check, frontend check/test/build, Ruff lint (ADR-069, ADR-094)
 ├── AGENTS.md                         # Repo conventions & reference
 ├── .gitignore
 └── README.md                         # Project overview & setup instructions

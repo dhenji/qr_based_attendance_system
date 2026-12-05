@@ -29,5 +29,8 @@ ruff==0.17.5
 
 numpy==1.26.4
 opencv-python-headless==4.9.0.80
-mediapipe==0.10.14
+# 0.10.14 was deleted from PyPI, so a clean install fails. 0.10.18 is the
+# earliest remaining release with cp312 wheels for Linux (x86_64 + aarch64),
+# macOS, and Windows, and it keeps the numpy<2 constraint.
+mediapipe==0.10.18
 onnxruntime==1.18.1

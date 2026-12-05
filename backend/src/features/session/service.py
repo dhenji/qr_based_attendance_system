@@ -1,3 +1,14 @@
+"""Session lifecycle: opening, QR/code verification, expiry, and attendance views.
+
+A session has no status column: `scheduled`/`active`/`closed` are derived from
+`scheduled_start_time` and `expires_at`. `expires_at` is
+`max(scheduled_start_time, created_at) + duration`, so a session opened for a
+future class is not born expired and is not scannable until it starts
+(D93/D94). Duration is scan policy only — the reported class end still follows
+the offering's meeting length, even in an override. Opening is allowed only
+while the class is running unless an explicit override is supplied.
+"""
+
 from __future__ import annotations
 
 import secrets

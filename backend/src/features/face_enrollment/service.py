@@ -1,3 +1,13 @@
+"""Biometric enrollment: quality gates, embedding generation, and revoke.
+
+Enrollment runs the shared quality gates from `shared/face_quality.py` before
+`shared/face_embedding_generator.py` produces a 512-d MobileFaceNet embedding.
+A gate failure names the photo and the gate (`front photo: No face detected`)
+so the UI can point at the failing input; the upload's content-type is not
+trusted. Revoke clears the stored embedding and invalidates the cache, so a
+stale vector cannot be used by a later match.
+"""
+
 from __future__ import annotations
 
 import asyncio
