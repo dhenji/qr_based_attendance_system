@@ -75,10 +75,10 @@ export default defineConfig({
 			include: ['src/lib/**/*.{ts,svelte}'],
 			exclude: ['**/*.test.ts', '**/*.spec.ts', 'src/test-setup.ts'],
 			thresholds: {
-				statements: 11,
-				branches: 7,
-				functions: 5,
-				lines: 13
+				statements: 20,
+				branches: 16,
+				functions: 15,
+				lines: 23
 			}
 		}
 	}
