@@ -1,3 +1,12 @@
+"""Effective-dated professor assignment windows.
+
+Assignments are keyed by `(offering_id, professor_id, effective_from)` and are
+never mutated in place. A primary assignment may not overlap another primary
+on the same offering; assistants may overlap, and adjacent primary ranges are
+valid. `CourseService` calls these checks from assign/reassign/reopen, so the
+overlap rules have one home.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence

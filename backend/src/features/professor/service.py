@@ -1,3 +1,13 @@
+"""Professor roster administration plus the professor's own profile.
+
+Roster CRUD follows the admin CRUD template: archive/reactivate sync
+`users.is_active`, and a hard delete requires an archived row plus no remaining
+records (the RESTRICT foreign keys are the last line of defence). The
+self-profile path resolves the professor from the authenticated user and
+derives `schedule_ok` from the shared weekly-hours math, so it agrees with
+course validation.
+"""
+
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -1,3 +1,14 @@
+"""Excuse request lifecycle for students, professors, and admins.
+
+A professor can file a quick excuse or one with evidence, or bulk-mark every
+absent student; a student can submit their own request. Review decides the
+resulting attendance status, and edit/revoke are separate audited operations.
+Every mutation updates `excuse_requests` and `attendance_records` in one
+transaction while preserving the scanned value in `original_status`. The four
+notifying events dispatch email as the last step, so a failed send never rolls
+back the request.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

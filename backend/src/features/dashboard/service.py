@@ -17,8 +17,8 @@ student's `compliance_rate` is literally `get_history(...).summary
 documented at the call site.
 
 **"Today" means UTC.** `attendance` uses `_utcnow()` and `session` uses
-`datetime.now(timezone.utc).date()`; only `reports` still uses `date.today()`.
-A dashboard mixing local dates in would be off by hours and disagree with its
+`datetime.now(timezone.utc).date()`; `reports`, `course`, and `professor` still use
+`date.today()`. A dashboard mixing local dates in would be off by hours and disagree with its
 own components. Everything below anchors to UTC. Note the consequence:
 `Attendance.timestamp` and `Session.created_at` are both stored in UTC, so for
 a Philippine deployment a class at 7am local is "yesterday" until midnight UTC.
@@ -151,6 +151,7 @@ class DashboardService:
     async def professor_dashboard(
         self, *, professor_id: int
     ) -> ProfessorDashboardResponse:
+        """The professor's day: today's tiles plus the aggregate counts."""
         now: datetime = datetime.now(timezone.utc)
         tiles = await self._sessions.today_offering_tiles(
             professor_id=professor_id, now=now
@@ -227,6 +228,7 @@ class DashboardService:
     # -- admin -----------------------------------------------------------
 
     async def admin_dashboard(self) -> AdminDashboardResponse:
+        """Roster counts, the analytics headline, and the pending-sync total."""
         today: date = datetime.now(timezone.utc).date()
         start, end = _utc_day_bounds(today)
 

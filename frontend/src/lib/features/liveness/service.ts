@@ -1,3 +1,13 @@
+// features/liveness/service.ts
+// Session verification, attendance precheck, and the live scan submission.
+//
+// The wire shapes stay close to `api/endpoints.ts`: verify resolves the
+// session code and exposes the geofence/attempt configuration the scan page
+// needs, precheck asks the server whether a scan would be accepted without
+// consuming an attempt, and submit sends the liveness evidence plus the face
+// frame. Failures propagate as `APIError` for callers (scan copy is translated
+// in `features/liveness/errors.ts`); this module does not decide scan policy.
+
 import { post } from '$lib/api/client';
 import type {
 	AttendancePrecheckResponse,
