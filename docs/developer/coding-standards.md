@@ -17,10 +17,29 @@
    1.7. [Service Conventions](#17-service-conventions)
    1.8. [Router Conventions](#18-router-conventions)
    1.9. [Admin CRUD Slice Template](#19-admin-crud-slice-template)
+   1.10. [Docstrings](#110-docstrings)
 2. [TypeScript / Svelte 5 (Frontend)](#2-typescript--svelte-5-frontend)
+   2.1. [Runes Mode (Required)](#21-runes-mode-required)
+   2.2. [Rune Reference](#22-rune-reference)
+   2.3. [TypeScript Conventions](#23-typescript-conventions)
+   2.4. [Svelte Component Conventions](#24-svelte-component-conventions)
+   2.5. [File Organization (Feature Slices)](#25-file-organization-feature-slices)
+   2.6. [Import Paths](#26-import-paths)
+   2.6.1. [Endpoint mocks](#261-endpoint-mocks)
+   2.7. [Shared Utilities](#27-shared-utilities)
+   2.8. [Shared List Controls and Request Races](#28-shared-list-controls-and-request-races)
+   2.9. [Page Component Decomposition](#29-page-component-decomposition)
+   2.10. [Component Test Filenames](#210-component-test-filenames)
+   2.11. [Client-Load Convention](#211-client-load-convention)
 3. [Naming Conventions](#3-naming-conventions)
+   3.1. [Backend](#31-backend)
+   3.2. [Frontend](#32-frontend)
+   3.3. [Slice, Route, and Settings Naming](#33-slice-route-and-settings-naming)
 4. [Git & PR Conventions](#4-git--pr-conventions)
 5. [Testing Standards](#5-testing-standards)
+6. [Environment Variables](#6-environment-variables)
+7. [Documentation Standards](#7-documentation-standards)
+8. [Type Safety](#8-type-safety)
 
 ---
 
@@ -77,6 +96,13 @@ ruff format --check . # verify formatting without writing (what CI runs)
 ### 1.3 Function & Method Design
 
 - **Single responsibility**: Functions/methods should do one thing. If a function exceeds ~30 lines or has multiple logical steps, **extract helper functions** (private `_snake_case` methods or module-level functions).
+- **Complexity guidelines** — maintainability triggers, not an automatic formatting gate. Ruff does not measure function length; these are enforced in review.
+  - **~30 lines** is the extraction trigger. A longer function is a prompt to look for a helper, not a lint failure.
+  - **Two levels of abstraction** in one function (HTTP-shaped orchestration next to row-level arithmetic, or request parsing next to policy decisions) is a stronger signal than raw line count.
+  - **80 lines** is the review trigger. A function that large must be explicitly reviewed in the PR: the reviewer should see either a decomposition plan or a concrete reason it is indivisible (one cohesive algorithm, a long flat dispatch table).
+  - **Extraction must improve responsibility boundaries**, not merely reduce a line count. Moving three adjacent statements into `_step_two()` is not a decomposition.
+  - **Do not extract trivial operations.** A one-line predicate or a single attribute read earns a name only when the name is reused or carries business meaning.
+  - **Preserve naming and business context.** Name an extracted helper for the rule it implements (`_require_no_duplicate_scan`), never for its position (`_part_two`).
 - **Prefer `match` / dictionary dispatch over `if/elif/else` chains** when branching on a value:
   ```python
   # GOOD: dictionary dispatch
@@ -443,6 +469,45 @@ slice's own session.
     `Settings` via `__init__(session, settings: Settings | None = None)` with `settings or get_settings()`
 - **Transaction boundary**: single `commit()` in `_get_db`; services only `flush()`
 
+### 1.10 Docstrings
+
+Docstrings explain **why** a module, function, or non-obvious operation exists. They are not a
+restatement of the signature, the parameter types, or the code immediately below them.
+
+- **Write for the next maintainer.** Name the business rule, invariant, or architectural
+  constraint that is invisible from the body. `"""Return active offerings for the term."""`
+  adds nothing; explaining that a review-band face match keeps its computed *present*/*late*
+  status while still entering the admin queue prevents a regression.
+- **Prefer concise prose.** Two or three sentences is usually enough. A short paragraph beats
+  a bulleted parameter list.
+- **Cross-reference deliberately.** Cite the decision that explains the shape (`D27`, `D93`)
+  and the ADR when the choice is architectural (`ADR-092`). References must resolve: the
+  [decision log](../project/decision-log.md) defines D1–D83 and D95–D96, while numbers such as
+  D93/D94 are established in the architecture/testing docs and the code — never invent a
+  number the repository does not already use.
+- **Module docstrings are required for service modules.** Every `features/*/service.py` states
+  what the module owns and any relationship a reader cannot infer from the imports. Frontend
+  `service.ts` modules keep the equivalent header comment. Do not replace a useful existing
+  comment with a generic one.
+- **Document public methods when behavior is non-obvious.** Document the significant side
+  effect (an email dispatched last, an audit row written in the caller's transaction), the
+  business rule (a counter committed in its own transaction so it survives a request
+  rollback), or the constraint (a rate limiter reset on resend). A CRUD `create()` that
+  simply inserts does not need a docstring.
+- **Docstrings go above `from __future__ import annotations`.** That is the existing shape in
+  `features/dashboard/service.py` and `features/system/service.py`; Ruff does not enforce it,
+  so match the house style.
+
+**Explicitly not required:**
+
+- Google-style (`Args:` / `Returns:` / `Raises:`) or NumPy-style sections. This project uses
+  neither.
+- A docstring on every function, class, or module. Undocumented trivial code is fine.
+- Documentation that repeats the code (`"""Set is_active to False."""` above
+  `self.is_active = False`).
+- A documentation framework, generator, or lint rule. Ruff's selected rules do not include
+  `D`; docstrings stay a review convention.
+
 ---
 
 ## 2. TypeScript / Svelte 5 (Frontend)
@@ -509,7 +574,15 @@ Svelte 5 runes are **forced on** via `vite.config.ts`. Write all reactive code u
 - Props via `$props()` rune.
 - Events: use callback props (`onAction`), not `createEventDispatcher`.
 - Slots: use `{@render children()}` (Svelte 5 snippet API), not `<slot>`.
-- CSS: scoped by default; use `:global()` only when necessary. Canonical controls live in `src/lib/shared/theme.css` (`.btn` family, `.form-input`, `.error-banner`); pages keep only documented context variants instead of re-declaring them.
+- **CSS ownership:** scoped by default. `src/lib/shared/theme.css` owns the shared primitives —
+  the `.btn` family (`.btn-primary`/`.btn-secondary`/`.btn-danger`/`.btn-success`/`.btn-ghost`),
+  `.form-input`, and `.error-banner`. Do not redeclare those on a page.
+  - Page-local CSS is for layout, spacing, and genuinely unique visual treatments (the scan
+    progress ring, the map container). A context variant is allowed only when it is
+    documented next to the page rule, e.g. the auth input sizing or the professor compact
+    ghost button.
+  - `:global()` is for reaching a child component's internals (a dialog rendered outside the
+    page's scoped tree), not for bypassing the shared control styles.
 - Placement: cross-feature UI in `src/lib/components/`, reusable domain UI in `features/<slice>/components/`, and **page-only** steps/dialogs in a route-local `components/` dir beside the page (`src/routes/student/scan/components/`, `src/routes/professor/excuse-requests/components/` — ADR-096). A page that grows past one screen keeps orchestration (state machine, requests, timers, URL sync, the window-level Escape handler) and passes callbacks down; it does not accumulate markup for its steps.
 
 ### 2.5 File Organization (Feature Slices)
@@ -534,10 +607,11 @@ features/
     poll.ts              # nothing else — polling is all it does
 ```
 
-Measured across the 13 slices: **`service.ts` is universal** (13/13); `store.svelte.ts` 5/13;
-`mock.ts` 5/13; `components/` 4/13; `schema.ts` **1/13**. `attendance` and `sync` are
-`service.ts` alone. So "which files does a feature slice have" is answered per feature, not
-from a checklist.
+Measured across the 12 top-level slices: `service.ts` is present in 11/12
+(`notifications` is `poll.ts` only); `store.svelte.ts` 4/12; `mock.ts` 5/12;
+`components/` 3/12; `schema.ts` **1/12**. `attendance` and `session` have only `service.ts` as
+source; `sync` adds only `outbox.svelte.ts`. So "which files does a feature slice have" is
+answered per feature, not from a checklist.
 
 Filenames are **unprefixed** — the directory already namespaces the slice, so it is
 `store.svelte.ts`, `service.ts`, `schema.ts`, never `studentService.ts`.
@@ -548,7 +622,7 @@ Filenames are **unprefixed** — the directory already namespaces the slice, so 
 - Feature imports: `import { StudentCard } from '$lib/features/student/components'`.
 - Never use relative paths going more than two levels up.
 
-### 2.6.1 Endpoint mocks
+#### 2.6.1 Endpoint mocks
 
 - Endpoint mocks are named handlers in `src/lib/api/endpoints.mock.ts`, never
   inline closures in `src/lib/api/endpoints.ts`. Each `EndpointDef.mock` points
@@ -605,6 +679,85 @@ re-introduce a local copy at a call site.
   `!isCurrent(token)`, and clear `loading` only for the newest token. This complements
   per-search `AbortController` cancellation — abort covers cancellable searches,
   tokens cover focus/entity refreshes that cannot be aborted.
+- **Filterable lists must guard against stale responses.** Any surface whose filter change
+  triggers a list load must ensure an older response cannot overwrite a newer one, and must
+  clear `loading`/`error` only for the request that is still current.
+  - **Store-owned list loads** (admin students/professors/programs, professor courses) use
+    `createRequestTokenGuard()`: call `begin()` before the request and ignore writes when
+    `!isCurrent(token)`.
+  - **Page-owned loads** (admin attendance review, professor attendance/history/reports,
+    excuse requests) use a monotonically incremented `loadToken` in `$state`, captured before
+    the request and compared after it — see `src/routes/admin/attendance/+page.svelte`. This
+    is the same rule expressed in the page's reactive lifecycle; do not add another helper.
+  - `AbortController` covers cancellation, not stale-response ordering, so the two are not
+    interchangeable.
+
+### 2.9 Page Component Decomposition
+
+A `+page.svelte` that exceeds any of these approximate thresholds is a decomposition candidate:
+
+- **500 lines** of markup + script + style.
+- **Three major responsibilities** (for example filters + data fetching + several modal
+  workflows).
+- **15 `$state` declarations** at the top level.
+
+These are review triggers, not rigid limits. A 520-line page with one cohesive table is not
+automatically wrong; a 350-line page juggling three independent workflows is. The decision is
+about ownership, not line count.
+
+When extracting, prefer route-local `components/` (ADR-096) and prioritise:
+
+- **Clear responsibility boundaries** — one step, dialog, or panel per component.
+- **Reusable UI behavior** — a control used twice on the page belongs in
+  `features/<slice>/components/` or `lib/components/`.
+- **Predictable state ownership** — the page keeps the state machine, network calls, timers,
+  URL sync, and the single window-level Escape handler; children take values and callbacks.
+- **Testability** — a component with props and callbacks is testable without mounting the
+  whole page.
+- **Maintainability** — the extracted file has a name a reviewer can predict.
+
+Do not extract a component solely to shrink a file. A component that forwards every prop and
+renders one `<div>` adds indirection without a boundary.
+
+### 2.10 Component Test Filenames
+
+Svelte component tests use `<ComponentName>.svelte.test.ts`, co-located beside the component:
+
+```text
+Modal.svelte
+Modal.svelte.test.ts
+ClassroomMapPicker.svelte
+ClassroomMapPicker.svelte.test.ts
+```
+
+- **Plain utilities keep `<util>.test.ts`** (`debounce.test.ts`, `filter-rail.test.ts`); the
+  `.svelte` infix marks a test that mounts a component.
+- **Route page tests use `<route>.page.test.ts`** — for example
+  `src/routes/student/scan/scan.page.test.ts`. `+page.svelte.test.ts` is **not legal inside
+  `src/routes/`**: SvelteKit reserves every `+`-prefixed filename and throws
+  `Files prefixed with + are reserved` during `svelte-kit sync`, which would break
+  `npm run check`. The `<route>.page.test.ts` form is the documented equivalent, not an
+  inconsistency.
+- **Do not rename a test silently.** A migration must preserve every assertion, and Vitest
+  must still discover the file (default include `**/*.{test,spec}.?(c|m)[jt]s?(x)`).
+
+### 2.11 Client-Load Convention
+
+Pages load data through the feature service (`features/<slice>/service.ts`), not through
+SvelteKit `+page.ts` load functions.
+
+- **There are no `+page.ts` files in the tree.** A new one needs a concrete reason the service
+  seam cannot satisfy. The page owns filter state and calls the service; the service owns the
+  request, the mock branch, and the response mapping.
+- **Why:** the same endpoint is often needed by a page, a store, and an export. A `+page.ts`
+  loader duplicates that call path, and SvelteKit's server/client split makes the duplicate
+  easy to miss. One service function gives one place to fix a contract change and one place
+  for `PUBLIC_MOCK_MODE`.
+- **SSR is not a requirement here.** The app is a real-API SPA behind the FastAPI backend;
+  data is fetched after auth in the browser. A `+page.ts` would also have to forward auth
+  headers and handle refresh, which `api/client.ts` already does.
+- If a future route genuinely needs server-side data, document the reason in the PR and reuse
+  the service function rather than re-implementing the request.
 
 ---
 
@@ -630,6 +783,22 @@ re-introduce a local copy at a call site.
 | Enums           | PascalCase class, UPPER_SNAKE values              | `UserRole.STUDENT`                      |
 | Env vars        | UPPER_SNAKE_CASE                                  | `DATABASE_URL`, `HMAC_SECRET_KEY`       |
 
+**Private helper prefixes.** Name a helper for the job it does, not for the noun it touches:
+
+| Prefix            | Use for                                                                 | Existing example              |
+| ----------------- | ----------------------------------------------------------------------- | ----------------------------- |
+| `_get_*_or_404`   | Retrieve one row and raise the slice's not-found exception when absent  | `_get_offering_or_404`        |
+| `_load_*`         | Batch-load a set of rows or a lookup map in one query                   | `_load_students`              |
+| `_require_*`      | Enforce an invariant that may raise on violation                        | `_require_no_active_session`  |
+| `_map_*`          | Pure transformation between data shapes (ORM → schema/dict, wire → display vocabulary) | *(none in `features/`; use for new pure shape changes)* |
+
+- `_fetch_*` is not used in this tree. Prefer `_get_*_or_404` or `_load_*` so the failure and
+  batching behavior are visible in the name.
+- Do not use `_load_*` for a single-row lookup that raises — that is `_get_*_or_404`. Do not
+  use it for a pure transformation — that is `_map_*`.
+- `shared/base.py::BaseCRUD._map_filters` applies equality filters to a `Select`; it is a
+  query helper, not a shape map, so it does not define the `_map_*` convention above.
+
 ### 3.2 Frontend
 
 | Element          | Convention            | Example                           |
@@ -644,6 +813,33 @@ re-introduce a local copy at a call site.
 | CSS classes      | kebab-case            | `scan-progress`, `status-badge`   |
 | Routes           | lowercase, kebab-case | `/student/scan`                   |
 | Env vars         | PUBLIC_ prefix        | `PUBLIC_API_URL`                  |
+
+### 3.3 Slice, Route, and Settings Naming
+
+Two asymmetries are intentional. Do not "fix" them with a directory rename as part of an
+unrelated change.
+
+- **`features/report` (singular) ↔ `/professor/reports` (plural) ↔ backend `features/reports`
+  (plural).** The frontend slice is named for the domain concept it owns; the route is named
+  for the page the user visits; the backend package is plural because it groups report
+  resources. Renaming the frontend slice would touch the reports page, the professor
+  attendance/history/session pages, the admin analytics/audit consumers, the report mock, and
+  the tests for no behavioural gain. If a rename is ever justified, do it as an isolated
+  mechanical commit with no logic changes and every import, test, and doc updated.
+- **`features/settings` vs `features/admin/settings`.** These are different concerns, not
+  duplicates. `features/settings/service.ts` is device-only display/behaviour preferences in
+  `localStorage` (theme, notifications, GPS/camera toggles) and never leaves the browser.
+  `features/admin/settings/service.ts` is the admin system-settings/backup surface backed by
+  `app_settings` and `/admin/system/*`. The directory prefix is the disambiguator: a
+  top-level `settings` slice is user-device state, while `admin/settings` is server
+  configuration.
+- **When adding a slice,** name it for the domain noun (`report`, `excuse`), not the route;
+  when adding a route, use the user-facing plural where the contract already does. If the two
+  disagree, record the mapping here rather than renaming.
+
+The backend equivalent is the same rule: a feature package is named for the domain slice
+(`features/reports`), and its routers bake the contract path, which may use a different
+plurality.
 
 ---
 
@@ -720,14 +916,37 @@ Scope is optional but recommended: `auth`, `student`, `session`, `attendance`, `
 ### 5.2 Frontend Tests
 
 - **Framework:** Vitest 5 + @testing-library/svelte + jsdom; configured in `vite.config.ts`
-  (`environment: 'jsdom'`, setup `src/test-setup.ts`, v8 coverage thresholds 11/7/5/13).
+  (`environment: 'jsdom'`, setup `src/test-setup.ts`, v8 coverage thresholds 20/16/15/23).
 - **Type checking:** `npm run check` (svelte-check) must pass.
 - **Unit/component tests:** `npm run test` (Vitest) must pass; run in watch mode with
   `npm run test:watch`.
 - **Coverage:** `npm run test:coverage` (v8, lcov + text) — thresholds enforced in CI.
 - **Location:** co-located `*.test.ts` next to source; shared helpers in `src/testing/`.
 - **Imports:** explicit Vitest imports (`describe`, `it`, `expect`, `vi`); no `globals: true`.
-- **Naming:** `<ComponentName>.test.ts` / `<util>.test.ts`.
+- **Naming:** `<ComponentName>.svelte.test.ts` / `<util>.test.ts`; route pages use
+  `<route>.page.test.ts` (§2.10).
+- **Service tests are mandatory for new or changed services.** Every
+  `features/<slice>/service.ts` that is added or materially changed in a PR gets a co-located
+  `service.test.ts` (or `service.<concern>.test.ts` when one file would be unwieldy). Tests
+  exercise meaningful behavior: request shaping, response mapping, client-side joins,
+  empty/missing data, error propagation, and the `isMockMode()` branch. Do not add a test that
+  only asserts a function exists or returns a non-null value.
+- **Mock at the boundary, not the implementation.** Mock `$lib/api/client` (usually with
+  `importOriginal` so `APIError` and `TEXT_EXPORTS` stay real) and the store/session
+  dependencies. Do not render components to test a service, and do not rewrite a service to
+  make it testable.
+- **Reset module-level state.** A service with a cache or an in-memory fallback (the
+  attendance session directory, the sync outbox) exposes a reset
+  (`invalidateAttendanceDirectory()`), is cleared through its public API (draining/removing
+  queue rows), or needs `vi.resetModules()` plus a dynamic import. A test that leaks state
+  into the next case is a flake, not a pass.
+- **Current coverage:** `features/admin/service.ts`, `features/attendance/service.ts`,
+  `features/report/service.ts`, and `features/sync/service.ts` meet this rule today.
+- **Backlog:** the remaining service modules predate this rule: `admin/analytics`,
+  `admin/audit`, `admin/courses`, `admin/excuses`, `admin/liveness`, `admin/offerings`,
+  `admin/programs`, `admin/settings`, `auth`, `excuse`, `liveness`, `professor`, `session`,
+  `settings`, and `student`. They are tracked as backfill work; the rule applies immediately
+  to new and changed services.
 - **E2E (later):** Playwright for critical user flows.
 
 ### 5.3 Test Data
@@ -763,7 +982,7 @@ Rules:
 Only `PUBLIC_*` variables reach the browser. All others are server-side only.
 
 ```bash
-PUBLIC_API_URL=http://localhost:8000   # optional — client.ts falls back to this exact value
+PUBLIC_API_URL=http://localhost:8000   # optional — unset uses the browser origin; localhost outside the browser
 PUBLIC_MOCK_MODE=true                  # optional — the one mock gate; default is the real API
 ```
 
@@ -777,3 +996,25 @@ PUBLIC_MOCK_MODE=true                  # optional — the one mock gate; default
 - Wireframes use ASCII boxes, 700x520 canvas, conventions from §9 of the Refactor Plan.
 - Screenshots in user guides use `[FIG: description]` placeholders.
 - Every glossary term links to `docs/project/glossary.md`.
+
+---
+
+## 8. Type Safety
+
+- **Do not introduce new `as any` assertions.** If TypeScript rejects an assignment, the type
+  is usually telling you the contract is wrong — not that the assertion is missing.
+- When the existing type is insufficient:
+  1. Inspect the underlying definition (the API response type, the `EndpointDef`, the
+     component prop interface).
+  2. Extend or correct that definition at its source.
+  3. Update the affected interfaces or contracts so every consumer sees the same shape.
+  4. Preserve type safety across consumers — a fix that only silences the current call site
+     has moved the bug.
+- **Narrow, justified assertions are allowed** when the runtime guarantee is real and the type
+  system cannot express it: a checked cast at a genuine serialization boundary, a `satisfies`
+  check, or a discriminated-union narrowing. Add a comment naming the guarantee.
+- **Never use `as any`** to bypass a failing check, silence a third-party type, or avoid
+  extending an interface. If an assertion is genuinely the only way forward, explain why in
+  the PR.
+- Pre-existing `as any` assertions in `frontend/src/lib` predate this rule. They are not a
+  licence to add more; clean one up only when you are already changing that code.
