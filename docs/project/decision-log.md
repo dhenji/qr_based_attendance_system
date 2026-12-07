@@ -2496,3 +2496,53 @@
   second queue; it owns the pending/rejected counters, drain guard, retry
   timer, and a `disposed` flag so a drain that finishes after unmount cannot
   reschedule itself.
+
+### ADR-097: HTTP Security Header Baseline and Nonce CSP
+
+- **Decision:** The frontend serves a baseline security-header set from
+  `frontend/src/hooks.server.ts` (`X-Content-Type-Options`, `X-Frame-Options`,
+  `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
+  `X-DNS-Prefetch-Control`, and `X-Robots-Tag: noindex` on portal/auth paths),
+  with HSTS only over HTTPS in a production build (including a
+  TLS-terminating proxy's `X-Forwarded-Proto`). A nonce-based CSP is
+  configured through the SvelteKit Vite plugin's `csp` option in
+  `vite.config.ts`; the inline theme script in
+  `app.html` carries `%sveltekit.nonce%`, and the Google Fonts inline `onload`
+  handler is replaced by a normal stylesheet link. Leaflet's CSS and marker
+  images are bundled locally instead of loaded from `unpkg`, and the Vite HMR
+  websocket / localhost API fallback are only allowed in development builds.
+  `vercel.json` repeats the static-safe header subset for assets that bypass
+  the SSR hook.
+  The backend exposes `/docs`, `/redoc`, and `/openapi.json` only when
+  `DEBUG=true`, and `SecurityHeadersMiddleware` adds `nosniff`,
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on `/api`, and HSTS
+  outside debug builds. `robots.txt` disallows the portal, auth, and API
+  prefixes.
+- **Date:** 2026-12-07
+- **Status:** Accepted
+- **Context:** The audit confirmed that direct HTTP requests to protected
+  frontend routes return only the SvelteKit shell, never page data, because
+  JWTs live in `localStorage` and the SSR server cannot authorize a navigation.
+  The shell is therefore expected behavior, not a vulnerability. The missing
+  HTTP header layer, public API documentation, and a demo tunnel serving the
+  Vite dev server were real hardening gaps independent of the auth model.
+- **Consequences:** Route guards stay client-side UX gates; the API remains the
+  authorization boundary. A true server-side redirect still requires the
+  Phase 10 HttpOnly-cookie migration (D51) and is not faked with a forgeable
+  hint cookie. CSP nonces require the SvelteKit `csp` plugin option, so
+  `%sveltekit.nonce%` must stay in `app.html`; inline event handlers are not
+  permitted. `CORSMiddleware(allow_credentials=True)` stays: the client sends
+  `credentials: 'include'`, and a credentialed cross-origin response is
+  rejected by the browser without `Access-Control-Allow-Credentials`. The
+  tokens remain bearer headers, so this does not introduce cookie auth. The
+  demo compose stack serves a production build (`vite preview`) instead of
+  `vite dev`, so raw source files and stack traces are no longer reachable
+  through the tunnel.
+- **Alternatives considered:**
+  (1) *Add a client-set session-hint cookie and redirect in `hooks.server.ts`.*
+  Rejected: the cookie is forgeable and would be security theater.
+  (2) *Migrate tokens to HttpOnly cookies now.* Rejected: a Phase 10
+  architecture change (D51), outside this hardening scope.
+  (3) *Set CSP in `hooks.server.ts`.* Rejected: SvelteKit must generate the
+  per-response nonce and set the header itself; a manual header would not match
+  the inline scripts it renders.

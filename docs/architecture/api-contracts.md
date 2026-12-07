@@ -19,6 +19,8 @@
 | Idempotency | Scan submit accepts `X-Idempotency-Key` header; duplicate returns prior result              |
 | Timestamps  | ISO-8601 UTC (`2026-08-25T14:30:00Z`)                                                       |
 | Soft-delete | `DELETE` endpoints archive (set `is_active=false`) unless stated destructive               |
+| Transport   | `/api` responses are `Cache-Control: no-store`; all API responses carry `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, plus HSTS when `DEBUG=false` |
+| API docs    | `/docs`, `/redoc`, and `/openapi.json` are enabled only when `DEBUG=true`; they sit outside the `/api` namespace |
 
 ### Error Code Coverage
 

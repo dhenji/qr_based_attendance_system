@@ -27,6 +27,7 @@
 | T11 | **Man-in-the-middle**                                      | Medium   | HTTPS everywhere (production). CORS restricts frontend origin. Session QR payloads are **unsigned JSON** — the HMAC derives the *code*, not the payload, so a payload is tamperable by anyone who can read it (D18).                                                                                                                | D18                                      |
 | T12 | **DB dump exfiltration**                                   | High     | Backups encrypted AES-256-GCM with key from env (`BACKUP_ENCRYPTION_KEY`). Key rotation tracked via `encryption_key_version`.                                                                                                       | D39                                      |
 | T13 | **Queued scan payload theft from device**                   | Medium   | `attendance_queue` rows (incl. captured face image and liveness evidence) are stored in origin-scoped IndexedDB **without** the WebCrypto encryption applied to `face_embeddings`. Accepted for MVP: same-origin storage + XSS mitigations; encrypting the queue like embeddings is a future hardening item. | — (audit follow-up) |
+| T14 | **XSS / clickjacking / MIME confusion**                     | Medium   | Nonce-based CSP blocks inline scripts and event handlers; `X-Frame-Options: DENY` blocks framing, `nosniff` blocks MIME confusion, and `Referrer-Policy` limits URL leakage. XSS can still read `localStorage` tokens until the Phase 10 HttpOnly-cookie migration (D51). | ADR-097 |
 
 ---
 
@@ -149,6 +150,64 @@ exposure; it is not a way to kick an existing session out.
 
 ---
 
+## Frontend Route Protection and HTTP Headers
+
+**The shell is not the page.** SvelteKit renders the layout chrome (brand, nav
+labels, "Checking your session…") on the server, but each portal layout renders
+its page children only after `restoreSession()` resolves a role. Because JWTs
+live in `localStorage`, the SSR server has no credential to evaluate: a direct
+`curl /admin` returns HTTP 200 with the shell and **no page data**, while every
+protected API call returns 401/403. This is expected behavior, not an
+authorization gap. A real server-side redirect requires the Phase 10
+HttpOnly-cookie migration (D51); a client-set "session hint" cookie would be
+forgeable and is deliberately not used.
+
+The HTTP layer carries the protections that do not depend on the auth model
+(ADR-097):
+
+| Header | Value | Layer |
+| --- | --- | --- |
+| `Content-Security-Policy` | nonce-based policy (`csp` in `vite.config.ts`) | SvelteKit SSR |
+| `X-Content-Type-Options` | `nosniff` | SvelteKit + Vercel + API |
+| `X-Frame-Options` | `DENY` | SvelteKit + Vercel |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` (frontend), `no-referrer` (API) | SvelteKit + Vercel + API |
+| `Permissions-Policy` | camera/geolocation self, microphone/payment/usb off | SvelteKit + Vercel |
+| `Cross-Origin-Opener-Policy` | `same-origin` | SvelteKit + Vercel |
+| `X-DNS-Prefetch-Control` | `off` | SvelteKit + Vercel |
+| `X-Robots-Tag` | `noindex, nofollow` on `/admin`, `/professor`, `/student`, `/auth` | SvelteKit + Vercel |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | SvelteKit (HTTPS prod) + Vercel + API (non-debug) |
+| `Cache-Control` | `no-store` on `/api` | API |
+
+CSP sources are limited to the app origin, the `PUBLIC_API_URL` origin read at
+build time, Google Fonts, Cloudflare Turnstile, OpenStreetMap tiles, and Photon,
+plus `data:`/`blob:` for locally generated images and workers.
+MediaPipe needs `wasm-unsafe-eval`; Leaflet's CSS and marker images are bundled
+locally rather than loaded from `unpkg`. `style-src` keeps `'unsafe-inline'`
+because Leaflet and the QR/liveness libraries write runtime styles; scripts
+remain nonce-gated.
+The Vite HMR websocket and localhost API fallback are added only to development
+builds. HSTS is emitted when the request is HTTPS directly or through a
+TLS-terminating proxy (`X-Forwarded-Proto: https`) in a production build. The
+Google Fonts stylesheet no longer uses an inline `onload` handler because CSP
+cannot nonce event attributes. `frontend/vercel.json` repeats the static-safe
+subset for assets that bypass `hooks.server.ts`.
+
+`PUBLIC_API_URL` is inlined when the frontend is built, so a deployment with a
+separate API origin must set it in the build environment; an empty value leaves
+the browser talking to `'self'` (the demo `vite preview` proxy), which is why
+the demo image is built without it.
+
+Interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are exposed only when
+`DEBUG=true`; production builds return 404 for all three. `robots.txt` disallows
+the portal, auth, and API prefixes, and the student scan page removes the
+session code from the address bar after successful verification so it cannot
+leak through history or a cross-origin `Referer`.
+
+The demo compose stack serves a production build (`vite preview`) rather than
+`vite dev`, so a public tunnel cannot retrieve raw source files or stack traces.
+
+---
+
 ## Biometric Security
 
 ### Face Embedding Encryption (D28)
@@ -170,6 +229,7 @@ exposure; it is not a way to kick an existing session out.
 Server:
   3 photos → MobileFaceNet ONNX (512-d) → serialized FACEEMB1 blob
   → Store BYTEA in students.face_embedding (encryption at rest not implemented)
+```
 ```
 Client:
   Pull plaintext blob on login (version-gated)

@@ -73,17 +73,16 @@ services:
   app:
     build:
       context: ./frontend
-      dockerfile: Dockerfile.dev
+      dockerfile: Dockerfile.demo
     container_name: attendance-demo-app
     ports:
       - "5173:5173"
     environment:
-      PUBLIC_API_URL: ""
+      # The image is built without PUBLIC_API_URL, so the client uses its
+      # same-origin fallback and Vite's preview proxy forwards /api to the API
+      # service. The tunnel therefore needs one origin only. (PUBLIC_API_URL is
+      # a build-time value; setting it here would not reach the bundle.)
       VITE_API_PROXY_TARGET: http://api:8000
-      CHOKIDAR_USEPOLLING: "1"
-      CHOKIDAR_INTERVAL: "1000"
-    volumes:
-      - ./frontend/src:/app/src
     depends_on:
       - api
 

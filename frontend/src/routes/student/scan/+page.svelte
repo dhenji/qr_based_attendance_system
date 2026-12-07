@@ -235,6 +235,22 @@
 		return trimmed;
 	};
 
+	// The session code is a short-lived credential. Once verified, drop it from
+	// the address bar so it cannot leak through browser history, screenshots, or
+	// a cross-origin Referer. `history.replaceState` keeps SvelteKit's router
+	// state intact and does not trigger a navigation.
+	const stripSessionCodeFromUrl = () => {
+		if (typeof window === 'undefined') return;
+		const url = new URL(window.location.href);
+		if (!url.searchParams.has('code')) return;
+		url.searchParams.delete('code');
+		window.history.replaceState(
+			window.history.state,
+			'',
+			`${url.pathname}${url.search}${url.hash}`
+		);
+	};
+
 	const verifyCode = async (code: string) => {
 		const normalizedCode = extractSessionCode(code);
 		if (!normalizedCode || verifying) return;
@@ -287,6 +303,7 @@
 			alreadyScannedStop = false;
 			qrActive = false;
 			if (!idNumber) idNumber = studentNumber;
+			stripSessionCodeFromUrl();
 			goToConfirm();
 		} catch (error) {
 			// Offline with a fresh cached config for this code: the session was
@@ -329,6 +346,7 @@
 					alreadyScannedStop = false;
 					qrActive = false;
 					if (!idNumber) idNumber = studentNumber;
+					stripSessionCodeFromUrl();
 					goToConfirm();
 					return;
 				}

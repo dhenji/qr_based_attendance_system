@@ -319,6 +319,8 @@
 | SEC-9  | Backup encryption        | D39           | Backup file accessed without key              | Obtain backup file; attempt pg_restore without key  | Restore attempt                  | Decryption fails; data inaccessible without AES-256-GCM key                                                                                                                   |
 | SEC-10 | Rate limiting            | —             | Brute-force login attempts                    | 10+ failed login attempts in rapid succession       | Continue attempting login        | Account locked; rate limit enforced                                                                                                                                           |
 | SEC-11 | Native browser auth popup | —            | 401 must never carry `WWW-Authenticate`       | Any protected route; no auth header, then a corrupt JWT | Call the route without `Authorization`, then with `Bearer not-a-jwt` | 401 is JSON-only — `{"detail": {"code", "message"}}` with `code` = `missing_token` (no header) or `invalid_token` (corrupt JWT) — and carries no `WWW-Authenticate` header, so the browser never raises its native auth dialog; the SPA owns the failure UX (`/auth/login?reason=session_expired`). Automated in `backend/src/tests/test_unauthorized_response_headers.py` |
+| SEC-12 | Missing browser hardening | ADR-097 | Security headers and nonce CSP on the shell | Any frontend page; API origin configured | Request `/admin` and inspect headers; exercise login/theme/map/captcha in a browser | CSP nonce matches inline scripts, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, `X-Robots-Tag: noindex`, and production HTTPS HSTS; the HMR websocket and dev-only loopback fallback origins are absent from the production CSP. Header assertions automated in `frontend/src/hooks.server.test.ts`; nonce generation and asset loading verified by a production build and the manual browser smoke test |
+| SEC-13 | Public API exploration | ADR-097 | Production API docs are disabled | `DEBUG=false` deployment | Request `/docs`, `/redoc`, `/openapi.json` | All three return 404; with `DEBUG=true` they return 200. Automated in `backend/src/tests/test_security_headers.py` |
 
 ---
 
@@ -403,7 +405,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1152 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1157 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |
@@ -427,7 +429,7 @@ migration, never the model**.
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
 | Backup pipeline | host needs `openssl enc` with AEAD (`-aes-256-gcm`) | `performance-benchmarks.md` §7 — currently environment-blocked |
-| Frontend E2E tests | no Playwright suite yet; Vitest covers 324 unit/component cases in 38 files (thresholds 20/16/15/23) | manual |
+| Frontend E2E tests | no Playwright suite yet; Vitest covers 329 unit/component cases in 39 files (thresholds 20/16/15/23) | manual |
 
 CI **reports**; it only blocks a merge once all four jobs are added as required
 status checks in branch protection, which is repository settings rather than a

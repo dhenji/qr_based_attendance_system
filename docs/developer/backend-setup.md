@@ -87,7 +87,7 @@ cd backend
 python -m pytest src/tests/ -v
 ```
 
-The suite holds **1152 cases across 92 files** (338 sync + 771 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
+The suite holds **1157 cases across 93 files** (338 sync + 776 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
 
 Set `TEST_DATABASE_URL` to run the same suite against a real Postgres instead. Create a dedicated test database first — the Compose Postgres only creates `attendance_sys`, and the suite runs `create_all`/`drop_all` per test, so never point `TEST_DATABASE_URL` at `attendance_sys` itself:
 
@@ -247,7 +247,7 @@ Copy `backend/.env.example` to `backend/.env` and fill in:
 | Variable                      | Required               | Default                                                                | Notes                     |
 | ----------------------------- | ---------------------- | ---------------------------------------------------------------------- | ------------------------- |
 | `DATABASE_URL`                | Yes                    | `postgresql+asyncpg://postgres:postgres@localhost:5432/attendance_sys` | Async PostgreSQL URL      |
-| `DEBUG`                       | No                     | `True`                                                                 | Set `False` in production |
+| `DEBUG`                       | No                     | `False` (`.env.example` sets `true` locally)                           | Set `False` in production; also disables `/docs`, `/redoc`, and `/openapi.json` |
 | `CORS_ORIGINS`                | No                     | `http://localhost:5173`                                                | Comma-separated origins   |
 | `HMAC_SECRET_KEY`             | Yes                    | —                                                                      | For session code signing  |
 | `JWT_SECRET`                  | Yes (when DEBUG=false) | —                                                                      | `openssl rand -base64 32` |

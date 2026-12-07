@@ -155,6 +155,7 @@ session is `closed`. Scanned students keep their server-decided status.
 - Logout and security-sensitive changes (password change/reset, MFA disable, admin deactivation, lockout actions) increment `token_version`, invalidating all outstanding JWTs. `POST /auth/logout` revokes server-side; the client refreshes the access token first if needed so revocation still succeeds after expiry.
 - Idle timeout signs the user out and lands on `/auth/login?reason=idle` with a notice; an unrecoverable refresh (expired or revoked refresh token) redirects same-tab to `/auth/login?reason=session_expired`; a sign-out in another tab lands on `/auth/login?reason=signed_out_elsewhere`.
 - Tokens are stored in `localStorage` (see `docs/architecture/security-model.md` for XSS exposure and revocation details).
+- Frontend routes are client-side UX gates; the API is the authorization boundary. A direct `curl /admin` returns only the SvelteKit shell (nav labels + "Checking your session…"), never page data. Responses carry a nonce-based CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, HSTS over HTTPS in production, and `X-Robots-Tag: noindex` on portal/auth routes; `robots.txt` disallows the same prefixes (ADR-097). Interactive API docs are served only when `DEBUG=true`, and API responses are `Cache-Control: no-store`.
 
 ## Features
 
@@ -209,7 +210,10 @@ The MediaPipe face-landmark model and its WASM runtime are vendored under
 ├── .gitignore            # Root-level ignores (env/venv, node, docker data, build output, .ruff_cache)
 ├── frontend/             # SvelteKit app — feature slices + routes (real API by default, opt-in mock)
 │   ├── Dockerfile.dev    # Vite dev server on :5173 (node:22-alpine)
-│   ├── static/           # PWA manifest + icons, robots.txt, and vendored MediaPipe assets (models/face_landmarker.task, wasm/)
+│   ├── Dockerfile.demo   # Production build served by `vite preview` for the demo tunnel
+│   ├── vercel.json       # Static-asset header/noindex safety net when deployed on Vercel
+│   ├── static/           # PWA manifest + icons, robots.txt, Leaflet marker images, and vendored MediaPipe assets (models/face_landmarker.task, wasm/)
+│   ├── src/hooks.server.ts # Baseline security headers, portal/auth noindex, production HSTS
 │   ├── src/service-worker.ts # Offline cache for queued scans + notification polling
  │   ├── src/routes/       # 51 +page.svelte files (50 pages + 1 /admin redirect stub): landing (Attendly) + about/cookies/privacy-policy, auth (login/register/forgot-password), student (dashboard/scan/schedule/history/profile/settings), professor (dashboard/courses/attendance/excuse-requests/reports/sessions + create/history/active/[id]/profile/settings + courses/[offeringId]/students), admin (dashboard/setup-wizard/analytics/attendance/audit-logs/excuses/users/profile + programs, students, professors, courses, offerings CRUD & archive/import, system/settings). The student scan and professor excuse-requests pages keep orchestration only and delegate their steps/dialogs to a route-local `components/` dir (`student/scan/components/`, `professor/excuse-requests/components/`)
 │   └── src/lib/
@@ -225,7 +229,7 @@ The MediaPipe face-landmark model and its WASM runtime are vendored under
  │   │   ├── api/          # deps.py (_get_db, _get_current_user, _get_optional_current_user, require_role, AdminUser, *ServiceDep incl. SessionServiceDep) + router.py (23 routers over 15 mount paths, no prefix= arg — each APIRouter bakes its own prefix in)
 │   │   ├── features/     # 18 slices: admin, analytics, attendance, auth, course, course_professor, dashboard, enrollment, excuse, face_enrollment, professor, program, reports, session, student, sync, system, upload
 │   │   │   └── */        # model.py in 13 slices (21 classes; admin, dashboard, face_enrollment, reports, upload are model-less); see the router table below for mount points. 23 mounted routers over 24 *router*.py files — enrollment intentionally unmounted; service.py ×15, schema.py ×15, exceptions.py ×13, constants.py ×12
- │   │   └── tests/        # pytest suite — 1152 cases in 92 files. conftest.py (test_db_session, api_client/test_client, auth_headers, factories) + sync hand-rolled-fake tests + DB-backed async tests. Config: backend/pytest.ini
+ │   │   └── tests/        # pytest suite — 1157 cases in 93 files. conftest.py (test_db_session, api_client/test_client, auth_headers, factories) + sync hand-rolled-fake tests + DB-backed async tests. Config: backend/pytest.ini
 │   ├── alembic/          # env.py imports all 13 feature models; 31 revisions, head 768d6ae62710 (attempt-counter check constraint). Chain: 679a319c12d6 (baseline) → 2a437ca93c53 (MFA backup codes) → 33eabbfbfa6a (enrollment timestamps) → c3e913d02be0 (FK restrict) → a562c3f8a6f7 (risk staging) → d4e5f6a7b8c9 (app settings) → e7f8a9b0c1d2 (audit logs) → f4a9c2b7d103 (app-settings key) → b1c4e7f0a2d6 (timestamp indexes) → 1e1582c4e9f8 (drop users.username, ADR-073) → c9d4e5f6a7b8 (session types + offering components, D77) → e8f9a0b1c2d3 (term weeks, D86) → f1a2b3c4d5e6 (drop course_professors.semester) → b2c3d4e5f6a7 (repair assignment ranges) → c3d4e5f6a7b8 (demote duplicate primaries) → d5e6f7a8b9c0 (audit action index) → e6f7a8b9c0d1 (schedule override + geofence radius) → f7a8b9c0d1e2 (offering window defaults, D93) → a8b9c0d1e2f3 (start-window columns, D94) → b9c0d1e2f3a4 (session is_remote) → 199665127004 (geofence enabled) → 2a3b4c5d6e7f (face-embedding algorithm) → g8h9i0j1k2l3 (lockout escalation) → 850d6b2e1652 (OTP failed attempts) → ff8df9fe1302 (token_version) → a19c02a79e75 (last_activity_at) → c2d3e4f5a6b7 (Super Admin recovery fields) → h9i0j1k2l3m4 (attempt limit) → 55d6238fab9f (attempt counters) → 768d6ae62710 (attempt-counter check constraint)
 │   ├── requirements.txt # Python dependencies (includes the pinned Ruff)
 │   ├── pyproject.toml   # Ruff lint/format config (ADR-094)
@@ -330,7 +334,8 @@ docker compose -f docker-compose.demo.yml --profile tunnel up --build
 docker compose -f docker-compose.demo.yml logs -f tunnel   # share the https://*.trycloudflare.com URL
 ```
 
-Only the frontend is exposed; `/api` is proxied by Vite to the local backend.
+Only the frontend is exposed. The demo image serves a production build through
+`vite preview`, and that preview proxy forwards `/api` to the local backend.
 See [`docs/developer/demo-tunnel.md`](docs/developer/demo-tunnel.md).
 
 ## Environment Variables
@@ -419,7 +424,7 @@ Frontend (`frontend/.env.example`):
 
 | Variable                    | Default                 | Purpose                                                                      |
 | --------------------------- | ----------------------- | ---------------------------------------------------------------------------- |
-| `PUBLIC_API_URL`            | `http://localhost:8000` | Backend base URL exposed to browser                                          |
+| `PUBLIC_API_URL`            | `http://localhost:8000` | Backend base URL exposed to the browser; read at build time and added to the CSP `connect-src` (leave empty for same-origin) |
 | `PUBLIC_MOCK_MODE`          | `false`                 | `true` serves fixtures instead of calling the API; defaults to real requests |
 | `PUBLIC_IDLE_TIMEOUT_MINUTES` | `45`                   | Early-load idle timeout fallback (minutes); backend policy takes precedence  |
 | `PUBLIC_IDLE_WARNING_MINUTES` | `5`                    | Early-load idle warning fallback (minutes)                                  |
@@ -433,7 +438,7 @@ Backend tests (Compose — realistic Postgres path):
 docker compose -f docker-compose.dev.yml --profile test run --rm --build api-test
 ```
 
-This runs the suite (**1152 cases across 92 files**) against the dedicated
+This runs the suite (**1157 cases across 93 files**) against the dedicated
 `attendance_test` database: `test-db-init` creates it idempotently, then
 `api-test` sets `TEST_DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/attendance_test`.
 The suite runs `create_all`/`drop_all` per test, so it must never point at
@@ -506,10 +511,10 @@ cd frontend && npm run check:watch
 Ruff is the backend linter and formatter (`backend/pyproject.toml`, pinned in
 `backend/requirements.txt`; the `lint` CI job installs that exact pin and runs
 `ruff check` / `ruff format --check` from `backend/` — ADR-094). Editor defaults
-live in `.editorconfig`. The backend suite is 1152 cases across 92 files (338
-sync + 771 async test functions, plus parametrized expansions).
+live in `.editorconfig`. The backend suite is 1157 cases across 93 files (338
+sync + 776 async test functions, plus parametrized expansions).
 
-The frontend suite is 324 cases across 38 files using Vitest + @testing-library/svelte
+The frontend suite is 329 cases across 39 files using Vitest + @testing-library/svelte
 (jsdom) under `frontend/src/**/*.test.ts`; run it with `npm run test` / `npm run test:coverage`.
 
 ### CI
@@ -521,7 +526,7 @@ parallel jobs — rationale in [ADR-069](docs/project/decision-log.md) and
 
 | Job          | Gate                                                                 | Needs                          |
 | ------------ | -------------------------------------------------------------------- | ------------------------------ |
-| `backend`    | `python -m pytest src/tests -q` — 1152 cases on in-memory SQLite      | nothing                        |
+| `backend`    | `python -m pytest src/tests -q` — 1157 cases on in-memory SQLite      | nothing                        |
 | `migrations` | `alembic upgrade head && alembic check`                              | a `postgres:16-alpine` service |
 | `frontend`   | `npm ci && npm run check && npm run test:coverage && npm run build`  | nothing                        |
 | `lint`       | `ruff check . && ruff format --check .` (from `backend/`)             | nothing                        |
@@ -565,7 +570,7 @@ See [`docs/deployment/deployment-workflow.md`](docs/deployment/deployment-workfl
 - [`docs/architecture/frontend-architecture.md`](docs/architecture/frontend-architecture.md) — production-ready frontend structure
 - [`docs/architecture/api-contracts.md`](docs/architecture/api-contracts.md) — full API endpoint inventory
 - [`docs/architecture/offline-first.md`](docs/architecture/offline-first.md) — IndexedDB sync & conflict handling
-- [`docs/architecture/security-model.md`](docs/architecture/security-model.md) — threat model & mitigations
+- [`docs/architecture/security-model.md`](docs/architecture/security-model.md) — threat model, HTTP headers, CSP & mitigations
 - [`docs/architecture/data-flow.md`](docs/architecture/data-flow.md) — sequence diagrams for all major flows
 - [`docs/architecture/migration-strategy.md`](docs/architecture/migration-strategy.md) — Alembic migration plan
 - [`docs/architecture/face-enrollment.md`](docs/architecture/face-enrollment.md) — face enrollment flow & current verification limitations
@@ -579,7 +584,7 @@ See [`docs/deployment/deployment-workflow.md`](docs/deployment/deployment-workfl
 
 - [`docs/deployment/deployment-workflow.md`](docs/deployment/deployment-workflow.md) — free-tier: Supabase → Fly.io → Vercel
 - [`docs/deployment/backup-strategy.md`](docs/deployment/backup-strategy.md) — full pg_dump pipeline, encryption, retention
-- [`docs/deployment/production-checklist.md`](docs/deployment/production-checklist.md) — secrets, CORS, storage, first-admin seeding
+- [`docs/deployment/production-checklist.md`](docs/deployment/production-checklist.md) — secrets, CORS, HTTP headers, storage, first-admin seeding
 - [`docs/deployment/email-setup.md`](docs/deployment/email-setup.md) — SMTP/OTP enablement, verification, credential rotation & outage runbook
 
 ### Design
@@ -590,7 +595,7 @@ See [`docs/deployment/deployment-workflow.md`](docs/deployment/deployment-workfl
 ### Developer
 
 - [`docs/developer/backend-setup.md`](docs/developer/backend-setup.md) — Docker Compose, env setup, Alembic, seed script
-- [`docs/developer/frontend-setup.md`](docs/developer/frontend-setup.md) — Node, runes mode, service worker
+- [`docs/developer/frontend-setup.md`](docs/developer/frontend-setup.md) — Node, runes mode, production build/headers, service worker
 - [`docs/developer/demo-tunnel.md`](docs/developer/demo-tunnel.md) — temporary secure tunnel for live demos (Cloudflare)
 - [`docs/developer/coding-standards.md`](docs/developer/coding-standards.md) — Python, TypeScript/Svelte, git conventions
 - [`docs/developer/feature-template.md`](docs/developer/feature-template.md) — vertical-slice checklist (model→router→frontend)
@@ -637,7 +642,7 @@ default (`PUBLIC_MOCK_MODE=false`) — mock mode is opt-in for UI work.
 | Backend    | 18 feature slices / 22 model classes / 22 tables; 23 routers over 15 mount paths under `/api` (see the mount table above); head migration `768d6ae62710` (31 revisions; the latest revisions add the per-student attendance attempt limit, durable attempt counters, and an attempt-counter check constraint, plus `users.token_version` for session revocation and Super Admin recovery fields); APScheduler crons for the 02:00 risk batch and 03:00 backup; `AppException` handler, lifespan `SELECT 1` boot check, shared `rates.py`/`schedule.py`/`audit.py`/`email.py` infra                                                |
 | Frontend   | 51 +page.svelte files (50 pages across landing/auth/student/professor/admin + 1 /admin redirect stub); 12 top-level feature dirs (+ analytics under admin) (`admin` has 9 sub-slices) + runes stores (auth, student, professor, admin) + 20 feature components and 27 shared ones (incl. `RadiusSelector`, `Pagination`, `FilterRail`, `ArchiveRosterPage`, `AcademicYearPicker`); typed `api/client.ts` + an `EndpointDef` registry with mock handlers in `api/endpoints.mock.ts`; PWA via `static/manifest.webmanifest` and `src/service-worker.ts`. The student scan and professor excuse-requests pages keep orchestration only (step state machine, network calls, timers, URL sync, one window-level Escape handler) and delegate their steps/dialogs to route-local `components/` dirs, with the scan outbox UI in `features/sync/outbox.svelte.ts` and excuse display labels in `features/excuse/labels.ts`; student scan now runs a bounded GPS location check (accuracy/distance/radius feedback, retry, continue gating) before face liveness; `ClassroomMapPicker` shows a radius circle, a distinct GPS marker, an accuracy circle (radius = reported horizontal accuracy) and a "Use my location" control that targets a fixed 50 m high-accuracy fix independent of the geofence radius; scan surfaces specific 422 validation details as friendly copy and guards against a missing captured face frame; professor dashboard course-identity join is re-warmed per login and invalidated on logout/account switch (`invalidateCourseCache`), preventing stale generic “Offering N” rows; student scan confirmation now displays the session's scheduled start time (`scheduledStartTime`, from `sessions.scheduled_start_time`, including overridden values) before attendance confirmation, cached for offline reuse; rejected liveness evidence now triggers an email to the student with the admin's reason and retake availability, and the student history page offers "Retake Attendance" while the session is still open; professor excuse requests now use a searchable student selector plus advanced, URL-synced filters and filter chips; the quick-excuse modal now resolves the selected student's enrolled courses from the offering rosters and lists them first in the course picker, with the selected course filtering the session dropdown; the attendance ledger adds a collapsible advanced filter panel; admin attendance analytics dashboard (KPIs, status distribution, per-course table, detailed records with instructor, pagination, exports); admin analytics filter rail redesigned to a labeled responsive grid with presets, auto-apply, shared pagination, drill-down, and student-name search on at-risk/staging, now extracted as the shared `FilterRail.svelte` used by both the analytics page and the attendance snapshot (preset date math in `filter-rail.ts`); the student/professor archive pages are thin wrappers over the shared `ArchiveRosterPage.svelte`; list stores use `shared/requestToken.ts` monotonic guards so a stale response cannot overwrite a newer one; canonical `.btn`/`.form-input`/`.error-banner` controls live in `theme.css` with only documented context variants kept per page; Add Offering modal now uses an academic-year picker and a per-meeting interactive map (ClassroomMapPicker) for coordinates, with section grouping, required markers, and field-level validation; admin student/professor/program/offerings forms now align with `/admin/courses` (field-level validation, inline errors/hints, required markers, reactivate confirmations, green reactivate styling), student edit pre-populates Program/Year and enforces required fields, and offering settings use inline field errors; **student scan location step** now hides "Retry Location" once the location is accepted and gives disabled buttons clear visual feedback (opacity + not-allowed cursor, no hover-lift); **session timing UI** now shows a visual timeline bar, duration preset chips, inline window-fit validation, and a confirmation panel restating scan window vs. class end on the create page, and a single centered scan-window countdown with a progress bar, overtime/shortened badges, and a clarified "Schedule and time" details card on the active page; the professor dashboard's "Class ends" metric now uses the scheduled end time instead of the scan-window expiry; the admin offering detail page is split into seven focused components (settings, danger zone, meetings, assignments, bulk enrollment, add student, unenroll) under `features/admin/offerings/components/`, with inactive tabs kept mounted behind `hidden` so inline drafts survive tab switches; endpoint mocks are now named handlers in `api/endpoints.mock.ts` instead of inline fixtures in `api/endpoints.ts` |
 | Schema     | 22 tables modelled and migrated, including `app_settings`, `audit_logs`, `student_risk_scores_staging`, `mfa_backup_codes`, `offering_components` and `attendance_attempt_counters` ([ERD](docs/design/database-er.md)); `sessions.session_type` and offering components are persisted (D77); `users.username` removed (D73, email is the whole identity); course `units` are an exact weekly-hours requirement (D79–D82) and are stored as an integer with a minimum of 1 and no hardcoded maximum              |
-| Tests      | 1152 backend cases in 92 files (SQLite by default, or `TEST_DATABASE_URL` for Postgres), run through the `api-test` Compose service or the local venv; frontend: 324 Vitest unit/component cases in 38 files (co-located `*.test.ts` + `src/testing/` helpers) plus `npm run check`; coverage thresholds enforced in CI (20/16/15/23)                                                                                                                                                                                                           |
+| Tests      | 1157 backend cases in 93 files (SQLite by default, or `TEST_DATABASE_URL` for Postgres), run through the `api-test` Compose service or the local venv; frontend: 329 Vitest unit/component cases in 39 files (co-located `*.test.ts` + `src/testing/` helpers) plus `npm run check`; coverage thresholds enforced in CI (20/16/15/23)                                                                                                                                                                                                           |
 | Benchmarks | Measured load run 2026-10-04: 11.0 scans/s over 300s, p95 26ms, p99 33ms, 0 duplicate rejections; risk batch 4.2s for 10,058 students. Backup leg environment-blocked on OpenSSL 3 AEAD — see [performance-benchmarks.md](docs/testing/performance-benchmarks.md) §7                                                                                                                                    |
 
 The remaining known gaps are operational rather than structural: Phase 10

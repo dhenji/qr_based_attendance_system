@@ -111,6 +111,11 @@ docker compose -f docker-compose.demo.yml --profile tunnel up --build
 docker compose -f docker-compose.demo.yml logs -f tunnel   # https://*.trycloudflare.com
 ```
 
+The demo app image serves a production build through `vite preview`
+(`frontend/Dockerfile.demo`), not the Vite dev server, so the tunnel does not
+expose raw source files or stack traces. The client uses the same-origin
+fallback and Vite's preview proxy forwards `/api` to the `api` service.
+
 This uses `backend/.env.demo` (gitignored). Set a strong `JWT_SECRET` and SMTP
 values there if you want OTP codes delivered by email; otherwise the claim flow
 cannot complete with `DEBUG=false`. See `docs/developer/demo-tunnel.md`.

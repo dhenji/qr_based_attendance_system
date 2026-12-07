@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
+	import { assets } from '$app/paths';
+	import 'leaflet/dist/leaflet.css';
 	import { searchLocation, type LocationSearchResult, reverseGeocode } from '$lib/shared/utils/geo';
 	import { acquire } from '$lib/shared/location/manager';
 import { toMapPickerMessage } from '$lib/features/liveness/errors';
@@ -196,23 +198,17 @@ let radiusCircle: any = null;
 
 	onMount(async () => {
 		if (!container) return;
-		if (!document.querySelector('link[data-leaflet-css]')) {
-			const link = document.createElement('link');
-			link.rel = 'stylesheet';
-			link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-			link.dataset.leafletCss = 'true';
-			document.head.appendChild(link);
-		}
 		const L = (await import('leaflet')).default;
 		leaflet = L;
 
-		// Fix default icon paths under Vite.
+		// Leaflet's CSS is bundled by Vite; the marker images are copied to
+		// static/leaflet so the app never depends on unpkg at runtime.
 		// @ts-expect-error
 		delete L.Icon.Default.prototype._getIconUrl;
 		L.Icon.Default.mergeOptions({
-			iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-			iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-			shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+			iconRetinaUrl: `${assets}/leaflet/marker-icon-2x.png`,
+			iconUrl: `${assets}/leaflet/marker-icon.png`,
+			shadowUrl: `${assets}/leaflet/marker-shadow.png`
 		});
 
 		const hasPin =

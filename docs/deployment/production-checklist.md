@@ -30,7 +30,7 @@
 | Variable                         | Required | Value / Source             | Notes                                                         |
 | -------------------------------- | -------- | -------------------------- | ------------------------------------------------------------- |
 | `DATABASE_URL`                   | Yes      | Supabase connection string | `postgresql://postgres:PASS@db.REF.supabase.co:5432/postgres` |
-| `DEBUG`                          | Yes      | `false`                    | Enables JWT_SECRET validation                                 |
+| `DEBUG`                          | Yes      | `false`                    | Enables JWT_SECRET validation; `false` disables `/docs`, `/redoc`, and `/openapi.json` |
 | `JWT_SECRET`                     | Yes      | `openssl rand -base64 32`  | Required when DEBUG=false                                     |
 | `JWT_ALGORITHM`                  | Yes      | `HS256`                    | Default                                                       |
 | `ACCESS_TOKEN_EXPIRE_MINUTES`    | Yes      | `15`                       | Or per policy                                                 |
@@ -67,9 +67,9 @@
 
 ### Frontend (Vercel env vars)
 
-| Variable         | Required | Value          | Notes                                   |
-| ---------------- | -------- | -------------- | --------------------------------------- |
-| `PUBLIC_API_URL` | Yes      | Fly.io API URL | `https://attendance-system-api.fly.dev` |
+| Variable         | Required        | Value          | Notes                                                                                       |
+| ---------------- | --------------- | -------------- | ------------------------------------------------------------------------------------------- |
+| `PUBLIC_API_URL` | Yes (cross-origin) | Fly.io API URL | Build-time value (`https://attendance-system-api.fly.dev`); also added to the CSP `connect-src`. Leave empty only for same-origin proxy deployments. |
 
 ### Verification
 
@@ -88,7 +88,7 @@ fly secrets list --app attendance-system-api
 | Item                | Value                                             | Notes                                    |
 | ------------------- | ------------------------------------------------- | ---------------------------------------- |
 | `CORS_ORIGINS`      | `https://attendance-system.vercel.app`                     | Must match Vercel deployment URL exactly |
-| `allow_credentials` | `true`                                            | Required for JWT in cookies              |
+| `allow_credentials` | `true`                                            | Client sends `credentials: 'include'`; auth is still bearer JWT, not cookie-based |
 | `allow_methods`     | `["GET","POST","PUT","PATCH","DELETE","OPTIONS"]` |                                          |
 | `allow_headers`     | `["*"]`                                           | Or restrict to known headers             |
 
@@ -130,6 +130,45 @@ curl -I -X OPTIONS https://attendance-system-api.fly.dev/health \
 | MFA                  | TOTP setup works for admin/professor accounts |
 | Password policy      | Enforced minimum length/complexity            |
 | OTP expiry           | OTP codes expire after configured duration    |
+
+### HTTP Security Headers
+
+The header layer is independent of the auth model (ADR-097):
+
+- **Frontend:** `src/hooks.server.ts` sets `X-Content-Type-Options`,
+  `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`,
+  `Cross-Origin-Opener-Policy`, `X-DNS-Prefetch-Control`, and
+  `X-Robots-Tag: noindex` on `/admin`, `/professor`, `/student`, and `/auth`.
+  HSTS is emitted only for a production build over HTTPS, including a
+  TLS-terminating proxy's `X-Forwarded-Proto: https`.
+- **CSP:** nonce-based, configured in `vite.config.ts`; production excludes the
+  Vite HMR websocket and localhost API fallback. `PUBLIC_API_URL` must be set in
+  the build environment when the API is on a separate origin, because its
+  origin is added to `connect-src`.
+- **API:** `SecurityHeadersMiddleware` adds `nosniff`,
+  `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on `/api`, and HSTS
+  when `DEBUG=false`.
+- **Static assets:** `hooks.server.ts` does not run for them; `vercel.json`
+  repeats the static-safe subset on Vercel. A different host must add its own
+  equivalent header layer.
+
+`robots.txt` disallows the portal/auth/API prefixes, and interactive API docs
+are disabled in production (`DEBUG=false`); do not re-enable them on a public
+host.
+
+#### Verification
+
+```bash
+# Frontend: CSP + framing/referrer headers on the HTML shell
+curl -sI https://attendance-system.vercel.app/ \
+  | grep -Ei 'content-security-policy|x-frame-options|referrer-policy|strict-transport-security'
+
+# API: no-store on authenticated payloads + no public Swagger UI
+curl -sI https://attendance-system-api.fly.dev/api/admin/users \
+  | grep -Ei 'cache-control|x-content-type-options|referrer-policy|strict-transport-security'
+curl -s -o /dev/null -w '%{http_code}\n' https://attendance-system-api.fly.dev/docs
+# Expected: 404 with DEBUG=false
+```
 
 ### Bot Protection — Turnstile (Optional)
 
@@ -405,7 +444,7 @@ fly logs --app attendance-system-api | grep "Email sent to="
 
 | Item                        | Check                                      |
 | --------------------------- | ------------------------------------------ |
-| `PUBLIC_API_URL`            | Points to Fly.io API URL                   |
+| `PUBLIC_API_URL`            | Set at build time; points to Fly.io API URL |
 | `PUBLIC_TURNSTILE_SITE_KEY` | Site key when the captcha is enabled (§3)  |
 | Framework preset            | SvelteKit (auto-detected)                  |
 | Build command               | Default (`npm run build`)                  |
@@ -488,7 +527,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 | #   | Test           | Command                             | Expected                        |
 | --- | -------------- | ----------------------------------- | ------------------------------- |
 | 1   | API health     | `curl https://attendance-system-api.fly.dev/health`   | `{"status":"ok"}`               |
-| 2   | Swagger docs   | Open `https://attendance-system-api.fly.dev/docs`     | Swagger UI loads                |
+| 2   | API docs gated | `curl -s -o /dev/null -w '%{http_code}' https://attendance-system-api.fly.dev/docs` | `404` with `DEBUG=false` |
 | 3   | Frontend loads | Open `https://attendance-system.vercel.app`  | Page renders                    |
 | 4   | CORS           | Browser console on frontend         | No CORS errors                  |
 | 5   | Admin login    | POST `/auth/login` with admin creds | JWT returned                    |
@@ -502,6 +541,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 | 13  | Backup log            | Query `backup_log`          | New entry with `status=completed` |
 | 14  | Flood gate live       | 21 rapid `POST /auth/login/verify` | Twenty `400`s, then `429` |
 | 15  | Proxy header ignored  | Same burst with forged `X-Forwarded-For` from an untrusted network | Same `429` at the same count |
+| 16  | Security headers | `curl -sI https://attendance-system.vercel.app/` | CSP + `X-Frame-Options: DENY` + HSTS present |
 
 ```bash
 # 14 — the verify flood gate fires (garbage grants return 400 fast, but the
