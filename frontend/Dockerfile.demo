@@ -1,0 +1,20 @@
+FROM node:22-alpine
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+
+# Set only after the build: npm ci above needs the devDependencies that Vite,
+# SvelteKit, and the preview server come from. At runtime this makes the
+# security-header hook treat the process as a production deployment.
+ENV NODE_ENV=production
+
+EXPOSE 5173
+
+# Demo-only: serve the production build instead of the Vite dev server, so a
+# public tunnel never exposes raw source files or stack traces.
+CMD ["npm", "run", "preview", "--", "--host", "0.0.0.0", "--port", "5173"]
