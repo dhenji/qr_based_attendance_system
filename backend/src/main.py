@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.config import Settings, get_settings
@@ -110,9 +111,57 @@ class UnhandledExceptionMiddleware:
             await response(scope, receive, send)
 
 
-app = FastAPI(title="QR Based Attendance System")
+class SecurityHeadersMiddleware:
+    """Attach baseline security headers to every response.
+
+    The API serves JSON only, so the browser-facing protections are narrow:
+    no MIME sniffing, no referrer leakage, and no caching of authenticated
+    payloads. HSTS is enabled for non-debug deployments; browsers ignore it
+    when the request arrived over plain HTTP.
+    """
+
+    def __init__(self, app: ASGIApp, *, hsts: bool = False) -> None:
+        self.app = app
+        self.hsts = hsts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        is_api = path == "/api" or path.startswith("/api/")
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("x-content-type-options", "nosniff")
+                headers.setdefault("referrer-policy", "no-referrer")
+                if is_api:
+                    headers.setdefault("cache-control", "no-store")
+                if self.hsts:
+                    headers.setdefault(
+                        "strict-transport-security",
+                        "max-age=31536000; includeSubDomains",
+                    )
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
 
 settings: Settings = get_settings()
+
+
+def _docs_urls(debug: bool) -> dict[str, str | None]:
+    """Interactive API docs are a development tool, not a public surface."""
+    return {
+        "docs_url": "/docs" if debug else None,
+        "redoc_url": "/redoc" if debug else None,
+        "openapi_url": "/openapi.json" if debug else None,
+    }
+
+
+app = FastAPI(title="QR Based Attendance System", **_docs_urls(settings.debug))
 
 # Added first so CORSMiddleware wraps it: the 500 response must pass through
 # CORS to carry Access-Control-Allow-Origin.
@@ -124,6 +173,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last so it is the outermost layer and also stamps error responses.
+app.add_middleware(SecurityHeadersMiddleware, hsts=not settings.debug)
 
 
 @app.exception_handler(AppException)
