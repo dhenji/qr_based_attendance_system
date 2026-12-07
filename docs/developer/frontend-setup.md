@@ -15,6 +15,34 @@ npm run dev               # http://localhost:5173
 
 ---
 
+## Production Build and Security Headers
+
+```bash
+npm run build                          # production bundle
+npm run preview -- --port 5173         # http://localhost:5173 (uses the /api proxy when PUBLIC_API_URL is empty)
+```
+
+- **CSP lives in `vite.config.ts`**, under `sveltekit({ csp })` — not in
+  `svelte.config.js`. Passing options to the SvelteKit Vite plugin makes it
+  ignore `svelte.config.js`. The inline theme script in `app.html` carries
+  `%sveltekit.nonce%`; inline event handlers are not permitted.
+- **`PUBLIC_API_URL` is a build-time value.** `loadEnv` reads it from `.env`
+  (or the shell/CI environment) and adds its origin to `connect-src`. Set it in
+  the build environment when the API is on a different origin; leave it empty
+  for a same-origin proxy deployment such as the demo. Vite's HMR websocket and
+  the localhost API fallback are added only to development builds.
+- **`src/hooks.server.ts`** sets the baseline headers and emits HSTS only for a
+  production build over HTTPS, including a TLS-terminating proxy that forwards
+  `X-Forwarded-Proto: https`. Static assets bypass the hook; `vercel.json`
+  mirrors the static-safe subset for Vercel, and a non-Vercel host must add
+  equivalent headers at its proxy or edge.
+- **Adding a third-party browser origin** (font, captcha, map tile, API) needs
+  a matching CSP directive in `vite.config.ts`; the authoritative inventory is
+  [`security-model.md`](../architecture/security-model.md) § Frontend Route
+  Protection and HTTP Headers.
+
+---
+
 ## Docker Development (with HMR)
 
 When using Docker Compose (`docker compose -f docker-compose.dev.yml up --build`), the frontend runs inside a container with hot-reload enabled via polling.

@@ -986,6 +986,12 @@ PUBLIC_API_URL=http://localhost:8000   # optional — unset uses the browser ori
 PUBLIC_MOCK_MODE=true                  # optional — the one mock gate; default is the real API
 ```
 
+`PUBLIC_API_URL` is read at build time and its origin is added to the CSP
+`connect-src`; a cross-origin deployment must set it in the build environment,
+not only at runtime. Adding a new third-party browser origin (font, captcha,
+map tile, API) also requires a matching CSP directive in `vite.config.ts` —
+see [security-model.md § Frontend Route Protection and HTTP Headers](../architecture/security-model.md#frontend-route-protection-and-http-headers).
+
 ---
 
 ## 7. Documentation Standards

@@ -180,11 +180,19 @@ frontend/
 - **`app/` vs `features/`** — app-wide state created once (session/offline); domain state lives in feature stores
 - **`shared/ui` = dumb primitives · `shared/components` = app-aware composites** (Sidebar needs session state, Button doesn't)
 - **Runes only** — `$state`/`$props`, never legacy reactive declarations
-- **Mock-first** — services implement a typed contract, `MOCK` flag in `api/client.ts`; swap to real fetch when backend endpoints land
+- **Real API by default, opt-in mock** — services implement a typed contract; `api/client.ts` is the only reader of `PUBLIC_MOCK_MODE`
 
-## Deferred (later passes)
+## Implemented since this snapshot
 
-`hooks.server.ts` · `service-worker.ts` · `static/icons/` · `vite-plugin-pwa` · `robots.txt`
+`hooks.server.ts` (baseline security headers, portal/auth noindex, production
+HSTS) · `vercel.json` (static-asset header subset) · `service-worker.ts` ·
+`static/icons/` · `robots.txt` · locally served Leaflet CSS/marker images.
+
+Still deferred: `vite-plugin-pwa` (install prompt and manifest generation).
+
+CSP is configured under the SvelteKit Vite plugin in `vite.config.ts`, not
+`svelte.config.js`; see [security-model.md § Frontend Route Protection and HTTP
+Headers](security-model.md#frontend-route-protection-and-http-headers).
 
 
 ## Session course join cache

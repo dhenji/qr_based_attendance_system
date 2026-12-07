@@ -23,10 +23,13 @@ Runtime configuration (demo env, gitignored):
 
 - Backend uses `backend/.env.demo` (gitignored; copy from `backend/.env.demo.example`);
   set a strong `JWT_SECRET` and SMTP values there for real OTP emails.
-- `CORS_ORIGINS` can stay `http://localhost:5173` because the Vite proxy rewrites the
-  Origin header; `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`.
-- Frontend: leave `PUBLIC_API_URL` unset/empty so it falls back to the current origin.
-  For manual dev, run `npm run dev -- --mode demo` (uses `frontend/.env.demo`).
+- `CORS_ORIGINS` can stay `http://localhost:5173` because the Vite preview proxy
+  rewrites the Origin header; `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`.
+- Frontend: leave `PUBLIC_API_URL` unset/empty so the browser uses the current
+  origin. `PUBLIC_API_URL` is a build-time value: the demo image is built from
+  `frontend/` without `.env*`, and the compose file does not set it, so `/api`
+  stays same-origin through the preview proxy. For manual dev, run
+  `npm run dev -- --mode demo` (uses `frontend/.env.demo`).
 
 ## 1. Start the stack with the tunnel
 
@@ -36,8 +39,9 @@ docker compose -f docker-compose.demo.yml --profile tunnel up --build
 
 This starts Postgres, migrations, the API, the frontend, and the Cloudflare
 tunnel container. The backend (`:8000`) and Postgres (`:5432`) are **not**
-exposed publicly; the Vite dev server proxies `/api` to the backend (see
-`frontend/vite.config.ts`).
+exposed publicly. The frontend image (`frontend/Dockerfile.demo`) serves a
+production build through `vite preview`, and the preview proxy forwards `/api`
+to the backend (see `frontend/vite.config.ts`).
 
 Verify:
 
@@ -59,10 +63,12 @@ Copy the `https://<random>.trycloudflare.com` URL.
 2. The demo user opens that URL in their browser (phone or laptop; a different
    network than the demo machine is best for a real external-access test).
 3. The URL must be **HTTPS** — otherwise the camera (`getUserMedia`) and GPS
-   (`navigator.geolocation`) used by the scan flow will not work.
+   (`navigator.geolocation`) used by the scan flow will not work. The tunnel
+   forwards `X-Forwarded-Proto: https`, so the production frontend emits HSTS
+   even though it receives plain HTTP inside the container.
 4. They log in with a demo account and use the application normally.
-5. The tunnel exposes only the frontend; `/api` requests are proxied by Vite to
-   the local backend, and Postgres stays private.
+5. The tunnel exposes only the frontend; `/api` requests are proxied by the
+   preview server to the local backend, and Postgres stays private.
 
 ## 3. Configure the backend for the demo
 
@@ -76,9 +82,9 @@ JWT_SECRET=<strong-random>
 The compose pins the demo-safe runtime values in its `environment:` blocks
 (those override the file): `DEBUG=false`, `SCHEDULER_ENABLED=false`,
 `BENCHMARK_MODE=false`, `CORS_ORIGINS=http://localhost:5173`,
-`TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`. The Vite proxy rewrites the Origin
-header, so the tunnel hostname needs no CORS entry (see Runtime configuration
-above). Restart the `api` service after editing the file:
+`TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`. The Vite preview proxy rewrites the
+Origin header, so the tunnel hostname needs no CORS entry (see Runtime
+configuration above). Restart the `api` service after editing the file:
 `docker compose -f docker-compose.demo.yml up -d api`. `DEBUG=false` requires a
 real `JWT_SECRET`.
 

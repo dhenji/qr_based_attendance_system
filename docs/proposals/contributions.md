@@ -92,7 +92,7 @@ The contribution is the _grading protocol_ — deterministic, explainable and of
 
 This separates _what the protocol guarantees_ (replay, photo, distortion) from _what it cannot claim_ (biometric identity, twin separation) — a defensible, quantitative boundary.
 
-**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 92 test files and 1152 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
+**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 93 test files and 1157 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
 
 Until it lands, the honest statement is that the liveness layers are **unmeasured**: this project cannot yet say what fraction of printed photos or screen replays it rejects, because it has never tried any.
 

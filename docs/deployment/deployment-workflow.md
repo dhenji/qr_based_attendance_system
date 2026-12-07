@@ -247,7 +247,12 @@ PUBLIC_API_URL=https://attendance-system-api.fly.dev
 # PUBLIC_TURNSTILE_SITE_KEY=YOUR_TURNSTILE_SITE_KEY
 ```
 
-In `svelte.config.js` — the scaffold already uses `@sveltejs/adapter-auto`, which auto-selects the Vercel adapter when deployed on Vercel, so no config change is required:
+`PUBLIC_API_URL` is also read when the app is built and added to the CSP
+`connect-src`, so it must be present in the Vercel build environment (not just
+at runtime). Leave it empty only when the frontend and API share an origin
+through a proxy, as the demo preview does.
+
+In `svelte.config.js` — the scaffold already uses `@sveltejs/adapter-auto`, which auto-selects the Vercel adapter when deployed on Vercel, so no config change is required. CSP is configured separately in `vite.config.ts`:
 
 ```js
 import adapter from "@sveltejs/adapter-auto";
@@ -285,6 +290,12 @@ Vercel automatically:
 - Deploys to a global CDN
 - Enables HTTPS
 - Provides a preview URL for every git branch
+
+The app also ships `src/hooks.server.ts` (baseline headers, portal/auth
+`noindex`, production HSTS) and `vercel.json` (the static-asset subset that
+`hooks.server.ts` cannot reach). Do not remove the Vercel header rules unless
+the adapter or edge config emits the same headers for static files. Interactive
+API docs stay disabled in production because `DEBUG=false`.
 
 ### 5.3 Custom Domain (Optional)
 
@@ -386,8 +397,10 @@ The `API_URL` here must be the **public** value (`%PUBLIC_API_URL%`). In a Svelt
 
 | Item               | How to Verify                                                                       |
 | ------------------ | ----------------------------------------------------------------------------------- |
-| Backend accessible | Visit `https://attendance-system-api.fly.dev/docs` — should see Swagger UI          |
-| Database connected | Try creating a student via the Swagger UI or API                                    |
+| Backend accessible | `curl https://attendance-system-api.fly.dev/health` — should return `{"status":"ok"}` |
+| API docs gated     | `/docs`, `/redoc`, and `/openapi.json` return 404 with `DEBUG=false`                |
+| Database connected | Create a student through an authenticated API call (Swagger is disabled in production) |
+| Security headers   | `curl -sI https://attendance-system.vercel.app/` shows CSP, `X-Frame-Options: DENY`, and HSTS |
 | Email OTP delivers | Login with a test account; the code arrives and `fly logs` shows `Email sent to=` (see [email-setup.md](email-setup.md)) |
 | CORS working       | Open frontend URL → check browser console for no CORS errors                        |
 | PWA installable    | Open frontend in Chrome → check Lighthouse → PWA badge                              |
