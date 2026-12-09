@@ -619,8 +619,9 @@
   (below). Module-level `async def` functions remain the default for everything
   else. The class is constructed per request in `api/deps.py` and reached through
   an annotated dependency (`AuthServiceDep`, `AdminServiceDep`) that receives
-  `_get_db` — so the transaction boundary is unchanged and the session is still
-  request-scoped.
+  the request session (`DbSession`) — so the transaction boundary is unchanged
+  and the session is still request-scoped. (Amended by ADR-098: the dependency
+  is function-scoped, so the commit lands before the response is sent.)
 - **Date:** 2026-09-26
 - **Status:** Accepted
 - **Context:** `coding-standards.md` §1.6 mandated module-level functions with
@@ -2546,3 +2547,50 @@
   (3) *Set CSP in `hooks.server.ts`.* Rejected: SvelteKit must generate the
   per-response nonce and set the header itself; a manual header would not match
   the inline scripts it renders.
+
+### ADR-098: The Request Database Session Commits Before the Response Is Sent
+
+- **Decision:** `src/api/deps.py` declares
+  `DbSession = Annotated[AsyncSession, Depends(_get_db, scope="function")]`
+  and every route or dependency that needs the session annotates it with
+  `DbSession`. No route may use a bare `Depends(_get_db)`: the default
+  *request* scope is wrong for a transaction boundary.
+- **Date:** 2026-12-09
+- **Status:** Accepted
+- **Context:** Issue #510's replacement-pair contract was correct but still
+  failed in the browser. `_get_db` is a yield dependency, and FastAPI's
+  default request scope tears yield dependencies down when the request ends —
+  **after** the response has been sent. The `commit()` therefore landed after
+  the client could already act on the response. `AuthService.change_password`
+  bumps `users.token_version` and mints a replacement pair inside that
+  transaction, so the SPA's immediate `GET /auth/me` read the old version and
+  answered `401 invalid_token`, clearing the tokens and surfacing
+  "Your session could not be verified" at `/auth/login?reason=session_expired`.
+  Reproduced live: `change-password` `200` (new token `tv=1`) followed ~3 ms
+  later by `/auth/me` `401`; the same token succeeded 500 ms later. The suite
+  could not see it because `api_client` overrides `_get_db` with a generator
+  that commits inline and `ASGITransport` awaits the whole app.
+- **Consequences:** Commit or rollback now runs before the client can act on
+  the response, so a replacement pair is valid on the very next request. The
+  same ordering hazard had existed for `/auth/register`,
+  `/auth/reset-password`, `/auth/password-recovery/reset`, and
+  `/auth/mfa/disable` (the last still returns no replacement pair, so it
+  deliberately signs the acting client out). A commit failure now surfaces as
+  an error response instead of a silent post-response failure. Because the
+  function stack closes before the response is streamed, a response body must
+  be built before returning — the CSV exports already pass `iter([content])`,
+  and no route uses lazy DB reads or background tasks. The exception path is
+  unchanged: the exception is thrown into the generator, which rolls back
+  before the error response is produced.
+  `src/tests/test_db_dependency_scope.py` pins the invariant at three levels
+  (annotation, route dependency graph, and ASGI ordering against a fake
+  session). A frontend retry or delay around `/auth/me` must not be
+  reintroduced as a workaround; it would only hide a regression of this
+  ordering.
+- **Alternatives considered:**
+  (1) *Commit explicitly inside `change_password`.* Rejected: services are
+  flush-only, and it would leave register/reset/recovery racing the same way.
+  (2) *Retry `/auth/me` (or sleep) in the SPA after the change.* Rejected: it
+  masks a server-side contract violation and remains racy under load.
+  (3) *Return `204` and force a re-login after a password change.* Rejected:
+  it reintroduces the exact #510 symptom.

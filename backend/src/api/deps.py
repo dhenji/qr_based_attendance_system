@@ -49,9 +49,20 @@ async def _get_db() -> AsyncIterator[AsyncSession]:
             raise
 
 
+# Function scope: FastAPI runs a yield dependency declared this way *before*
+# sending the response, so the transaction is committed before the client can
+# act on the response body. With the default request scope the commit lands
+# after the response, which lets a client race a `token_version` bump with its
+# next request (issue #510: `/auth/change-password` returns a replacement pair,
+# the SPA immediately calls `/auth/me`, and the new token can be rejected).
+# Consequence: a response body must not read this session lazily while
+# streaming — build it before returning (the CSV exports already do).
+DbSession = Annotated[AsyncSession, Depends(_get_db, scope="function")]
+
+
 async def _get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> User:
     if credentials is None:
         raise _unauthorized("missing_token", "Authentication required")
@@ -100,7 +111,7 @@ async def _get_current_user(
 
 async def _get_optional_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> User | None:
     if credentials is None or credentials.credentials is None:
         return None
@@ -199,85 +210,85 @@ AdminUser = Annotated[User, Depends(require_role(UserRole.ADMIN))]
 
 
 async def _get_auth_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> AuthService:
     return AuthService(session)
 
 
 async def _get_admin_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> AdminService:
     return AdminService(session)
 
 
 async def _get_program_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ProgramService:
     return ProgramService(session)
 
 
 async def _get_course_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> CourseService:
     return CourseService(session)
 
 
 async def _get_student_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> StudentService:
     return StudentService(session)
 
 
 async def _get_professor_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ProfessorService:
     return ProfessorService(session)
 
 
 async def _get_attendance_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> AttendanceService:
     return AttendanceService(session)
 
 
 async def _get_face_enrollment_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> FaceEnrollmentService:
     return FaceEnrollmentService(session)
 
 
 async def _get_session_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> SessionService:
     return SessionService(session)
 
 
 async def _get_excuse_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ExcuseService:
     return ExcuseService(session)
 
 
 async def _get_analytics_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> AnalyticsService:
     return AnalyticsService(session)
 
 
 async def _get_reports_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ReportsService:
     return ReportsService(session)
 
 
 async def _get_system_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> SystemService:
     return SystemService(session)
 
 
 async def _get_dashboard_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> DashboardService:
     """The dashboard aggregate, wired to the slices it composes.
 

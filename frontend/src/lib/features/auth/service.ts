@@ -208,16 +208,14 @@ export const changePassword = async (
 	newPassword: string,
 	securityQuestion?: string,
 	securityAnswer?: string
-): Promise<void> => {
-	if (isMockMode()) return mockNoop();
-
+): Promise<TokenResponse> => {
 	const body: ChangePasswordRequest = {
 		current_password: currentPassword,
 		new_password: newPassword,
 	};
 	if (securityQuestion) body.security_question = securityQuestion;
 	if (securityAnswer) body.security_answer = securityAnswer;
-	await post<void>('authChangePassword', body);
+	return post<TokenResponse>('authChangePassword', body);
 };
 
 // Forgot-password recovery (ADR-056), mirroring the 4-step wizard:

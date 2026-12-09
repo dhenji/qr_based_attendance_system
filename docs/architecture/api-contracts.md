@@ -1075,8 +1075,10 @@ Update professor fields + course assignments.
 
 Admin accounts are never self-registered (wireframes.md 4.13). Super Admins manage
 admins; admins manage students/professors. Password resets set a temp password
-(returned once) and force `must_change_password=true`. Non-super-admin users set
-a security question during the forced password change; super-admin keeps the
+(returned once) and force `must_change_password=true`. Plain admin accounts set
+a security question during the forced password change when no complete pair is
+stored yet (the backend rejects a pair-less activation with 422
+`password_policy_violation`); students, professors, and super-admins keep the
 password-only flow.
 
 | Method | Path                                    | Purpose                                            | Role | Errors |
@@ -1616,14 +1618,32 @@ regression: `backend/src/tests/test_unauthorized_response_headers.py`.
 | POST   | `/auth/recovery-code`              | Set/rotate the Super Admin break-glass recovery code (authenticated, password-verified) | 400 `current_password_invalid` |
 | POST   | `/auth/password-recovery/start`    | Start recovery for the authenticated user — mints a grant, sends OTP, returns `{ recovery_token, masked_email }` | 401 unauthorized |
 | POST   | `/auth/password-recovery/reset`    | Reset the authenticated user's password with an OTP (email derived from the session) | 400 `otp_expired` · 400 `otp_invalid` · 400 `otp_max_attempts` |
-| POST   | `/auth/change-password`            | Change password (authenticated; optional `security_question`/`security_answer` — both or neither) | 400 `current_password_invalid` · 400 `password_reused` · 422 `password_policy_violation` |
+| POST   | `/auth/change-password`            | Change password and rotate the session (authenticated; returns `200 TokenResponse`). Optional `security_question` (≤200 chars)/`security_answer` (≤100 chars) — both or neither; a plain `admin` still on a temporary password must supply the pair unless a complete pair is already stored. | 400 `current_password_invalid` · 400 `password_reused` · 422 `password_policy_violation` |
 | POST   | `/auth/security-question`          | Set/update security question (authenticated) | — |
 | POST   | `/auth/mfa/backup-codes`           | Generate 10 backup codes (plaintext, once) | — |
 | GET    | `/auth/mfa/backup-codes`           | Backup-code summary (total/remaining) | — |
 | GET    | `/auth/me`                         | Current user info (role + security/MFA state) | — |
 | POST   | `/auth/mfa/setup`                  | Generate TOTP secret | 409 `mfa_already_enabled` |
 | POST   | `/auth/mfa/verify`                 | Verify TOTP or backup code (login exchange or setup) | 400 `invalid_credentials` · 400 `invalid_mfa_code` |
-| POST   | `/auth/mfa/disable`                | Disable MFA (password required; clears backup codes) | 400 `current_password_invalid` · 409 `mfa_not_enabled` |
+| POST   | `/auth/mfa/disable`                | Disable MFA (password required; clears backup codes; bumps `token_version` and returns `204` with no replacement pair, so the acting session is signed out on its next request) | 400 `current_password_invalid` · 409 `mfa_not_enabled` |
+
+**Password change rotates the session:** `POST /auth/change-password` bumps
+`users.token_version`, so every JWT minted before the change is rejected —
+including the pair the request arrived with. It therefore returns a fresh
+`TokenResponse` (access + refresh, `must_change_password: false`), the same
+replacement-pair shape as `/auth/reset-password` (the reset routes return an
+MFA challenge instead for MFA-enabled accounts): the acting client stores the
+replacement pair and keeps its session, while every other device is signed
+out. A `204` here would strand the caller on revoked tokens and surface as a
+misleading `/auth/login?reason=session_expired` after a *successful* password
+change (issue #510). The replacement pair is usable on the client's very next
+request because `_get_db` is function-scoped (`DbSession`, ADR-098): the
+transaction commits before the response is sent, so a following `/auth/me`
+already reads the new `token_version`. The forced first-login flow for a plain `admin` additionally
+requires a complete security-question pair unless one is already stored; the
+login page already enforces it, and the backend rejects a pair-less activation
+with `422 password_policy_violation` so a non-browser client cannot skip the
+step. Super Admin activation and an active admin's profile change are unaffected.
 
 **Login OTP (mandatory second factor):** a password-OK `POST /auth/login` no
 longer issues tokens directly, except for students/professors with MFA enabled

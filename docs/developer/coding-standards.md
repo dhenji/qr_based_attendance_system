@@ -341,7 +341,7 @@ seam, and is imported by three service modules and one admin router rather than 
 - **204 responses declare `status_code=status.HTTP_204_NO_CONTENT` and return `None`** —
   never a body, and never a status code the contract does not document.
 - Mount all feature routers in `api/router.py`.
-- Dependencies: `_get_db` for session (there is no public `get_db`), `AdminUser` for
+- Dependencies: `DbSession` for the session (`Annotated[AsyncSession, Depends(_get_db, scope="function")]`; there is no public `get_db`), `AdminUser` for
   admin routes (or `require_role(*UserRole)` for other roles), `<Feature>ServiceDep` for
   a class-based service.
 - Use `response_model` on endpoint decorators (`PaginatedResponse[FooRead]` for lists).
@@ -400,7 +400,7 @@ slice folder that changes, and only additively:
 
 ```python
 async def _get_program_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ProgramService:
     return ProgramService(session)
 
@@ -457,7 +457,7 @@ slice's own session.
 - **Service deps** in `api/deps.py`:
   ```python
   async def _get_program_service(
-      session: Annotated[AsyncSession, Depends(_get_db)],
+      session: DbSession,
   ) -> ProgramService:
       return ProgramService(session)
 
@@ -467,7 +467,7 @@ slice's own session.
   - Admin CRUD services: **not injected** (don't need settings)
   - `AuthService`, `FaceEnrollmentService`, `SessionService`, `SystemService`, `AttendanceService`:
     `Settings` via `__init__(session, settings: Settings | None = None)` with `settings or get_settings()`
-- **Transaction boundary**: single `commit()` in `_get_db`; services only `flush()`
+- **Transaction boundary**: single `commit()` in `_get_db`, function-scoped so it runs before the response is sent (ADR-098); services only `flush()`
 
 ### 1.10 Docstrings
 

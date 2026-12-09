@@ -785,7 +785,10 @@ export const AuthMfaBackupCodesSummaryEndpoint: EndpointDef<BackupCodesSummaryRe
 	mock: mockAuthMfaBackupCodesSummary,
 };
 
-export const AuthChangePasswordEndpoint: EndpointDef<void> = {
+// A password change bumps users.token_version, revoking every outstanding JWT,
+// so the acting client gets a replacement pair back — same contract as
+// reset-password. A 204 here would strand the caller on a dead session.
+export const AuthChangePasswordEndpoint: EndpointDef<TokenResponse> = {
 	url: '/auth/change-password',
 	method: 'POST',
 	mock: mockAuthChangePassword,
