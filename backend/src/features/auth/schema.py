@@ -171,8 +171,16 @@ class PasswordRecoveryResetRequest(_OTPCodeRequest, _NewPasswordRequest):
 
 class ChangePasswordRequest(_NewPasswordRequest):
     current_password: str
-    security_question: str | None = None
-    security_answer: str | None = None
+    # Max lengths mirror SetSecurityQuestionRequest so an oversized value is a
+    # 422 instead of a database error against the 255-char columns. Empty and
+    # partial pairs stay a service-level `password_policy_violation` so the
+    # activation UI keeps its field-specific contract.
+    security_question: str | None = Field(
+        default=None, max_length=SECURITY_QUESTION_MAX_LENGTH
+    )
+    security_answer: str | None = Field(
+        default=None, max_length=SECURITY_ANSWER_MAX_LENGTH
+    )
 
 
 class MFASetupResponse(BaseModel):

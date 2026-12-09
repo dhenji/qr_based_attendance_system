@@ -109,7 +109,7 @@ export interface ChangePasswordRequest {
 }
 
 // POST /auth/login | /auth/register | /auth/refresh | /auth/mfa/verify |
-// /auth/login/verify
+// /auth/login/verify | /auth/change-password
 //
 // Carries no user object — identity is resolved separately via GET /auth/me.
 // When mfa_pending is true, access_token/refresh_token are null and the caller

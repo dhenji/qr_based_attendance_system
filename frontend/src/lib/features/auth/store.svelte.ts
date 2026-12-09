@@ -429,10 +429,19 @@ export const doChangePassword = async (
 	authState.error = null;
 	return withLoading(async () => {
 		try {
-			await changePassword(currentPassword, newPassword, securityQuestion, securityAnswer);
-			if (authState.user) authState.user.mustChangePassword = false;
-			authState.mustChangePassword = false;
-			if (authState.user && securityQuestion) authState.user.securityQuestionSet = true;
+			// The backend bumps token_version (revoking every outstanding JWT)
+			// and returns the replacement pair for this session, mirroring
+			// reset-password. Keep the new pair and re-read /auth/me; ignoring
+			// it would leave the SPA holding tokens the next request rejects,
+			// whose failed refresh surfaces as a misleading "Session Expired"
+			// after the password change already succeeded.
+			const tokens = await changePassword(
+				currentPassword,
+				newPassword,
+				securityQuestion,
+				securityAnswer
+			);
+			await establishSession(tokens);
 		} catch (error: unknown) {
 			authState.error = toMessage(error, 'Password change failed.');
 			throw error;
@@ -509,8 +518,9 @@ if (browser) setSessionEndedHandler(() => { void handleSessionEnded(); });
 // `verify_mfa` is the only writer of True and `disable_mfa` the only path back
 // to False. So neither action below patches the flag on its own — each calls
 // the matching endpoint and only then updates the mirror, the same way
-// doChangePassword handles mustChangePassword. Reading the mirror to decide
-// which button to show is fine; writing it directly is not.
+// doChangePassword reconfirms mustChangePassword via establishSession rather
+// than writing the flag itself. Reading the mirror to decide which button to
+// show is fine; writing it directly is not.
 
 // Step 2 of enabling: confirm a TOTP (or a backup code, if the user generated
 // some before enabling) to flip `mfa_enabled` True. Returns fresh tokens, which

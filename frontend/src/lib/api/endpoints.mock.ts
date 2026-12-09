@@ -2354,7 +2354,7 @@ export const mockAuthMfaBackupCodesGenerate: NonNullable<(typeof defs.AuthMfaBac
 
 export const mockAuthMfaBackupCodesSummary: NonNullable<(typeof defs.AuthMfaBackupCodesSummaryEndpoint)['mock']> = () => ({ total: 0, remaining: 0, last_generated_at: null });
 
-export const mockAuthChangePassword: NonNullable<(typeof defs.AuthChangePasswordEndpoint)['mock']> = () => undefined;
+export const mockAuthChangePassword: NonNullable<(typeof defs.AuthChangePasswordEndpoint)['mock']> = () => MOCK_TOKENS;
 
 export const mockAuthLogout: NonNullable<(typeof defs.AuthLogoutEndpoint)['mock']> = () => undefined;
 

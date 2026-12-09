@@ -1107,25 +1107,59 @@ class AuthService:
         new_password: str,
         security_question: str | None = None,
         security_answer: str | None = None,
-    ) -> None:
+    ) -> TokenResponse:
+        """Change the authenticated user's password and rotate their session.
+
+        The ``token_version`` bump deliberately revokes every outstanding JWT,
+        including the pair this request arrived with. Returning a replacement
+        pair is therefore part of the operation, not a convenience: without it
+        the caller's next request 401s and its refresh fails for the same
+        version mismatch, which the SPA reports as a misleading "session
+        expired" after a *successful* password change. ``reset_password``
+        already follows this pattern.
+
+        A plain admin still on an admin-issued temporary password must complete
+        the activation form's security question. The login page already
+        enforces it; checking it here keeps a non-browser client from skipping
+        the step and leaving recovery unconfigured.
+        """
+
         if not verify_password(current_password, user.password_hash):
             raise CurrentPasswordInvalid()
 
         if verify_password(new_password, user.password_hash):
             raise PasswordReusedException()
 
+        supplied_question = security_question is not None or security_answer is not None
+        has_question_pair = bool(security_question and security_answer)
+        if supplied_question and not has_question_pair:
+            raise PasswordPolicyException(field="security_question")
+
+        # Activation hardening: the forced first-login form asks a plain admin
+        # for a recovery question because a temp-password account has none.
+        # Enforcing it server-side keeps a non-browser client from skipping the
+        # step; students, professors, and super-admins keep the password-only
+        # flow (the UI never asks them).
+        needs_question = (
+            user.must_change_password
+            and user.role == UserRole.ADMIN.value
+            and not (user.security_question_hash and user.security_answer_hash)
+        )
+        if needs_question and not has_question_pair:
+            raise PasswordPolicyException(field="security_question")
+
         user.password_hash = hash_password(new_password)
         user.must_change_password = False
         user.token_version = (user.token_version or 0) + 1
-        if security_question is not None or security_answer is not None:
-            if not security_question or not security_answer:
-                raise PasswordPolicyException(field="security_question")
+        if security_question and security_answer:
             user.security_question_hash = security_question
             user.security_answer_hash = hash_password(
                 self._normalize_answer(security_answer)
             )
 
         await self._session.flush()
+
+        return self._build_tokens(user)
 
     async def set_recovery_code(
         self,

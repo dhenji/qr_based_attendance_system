@@ -230,15 +230,15 @@ async def password_recovery_reset(
 
 @router.post(
     "/change-password",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Change password",
+    response_model=TokenResponse,
+    summary="Change password and rotate the session",
 )
 async def change_password(
     payload: ChangePasswordRequest,
     current_user: CurrentUserDep,
     service: AuthServiceDep,
-) -> None:
-    await service.change_password(
+) -> TokenResponse:
+    return await service.change_password(
         current_user,
         payload.current_password,
         payload.new_password,
