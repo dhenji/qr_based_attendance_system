@@ -1644,8 +1644,9 @@ assignment.
 Admin profile uses the student settings visual shell: identity card (name,
 email, role, last login), Appearance (theme), a Security card (Change Password,
 MFA via `MfaSettings`, Security Question), and an app version footer.
-Non-super-admin first login with a temp password captures the security question
-in the forced flow; super-admin uses the password-only flow.
+A plain admin's first login with a temp password captures the security question
+in the forced flow; students, professors, and super-admins use the password-only
+flow.
 
 ### 4.12 Admin Attendance Review — `/admin/attendance`
 

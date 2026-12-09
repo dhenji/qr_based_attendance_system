@@ -296,7 +296,7 @@ unchanged (`api/deps.py`):
 
 ```python
 async def _get_program_service(
-    session: Annotated[AsyncSession, Depends(_get_db)],
+    session: DbSession,
 ) -> ProgramService:
     return ProgramService(session)
 
@@ -734,8 +734,8 @@ re-deciding *whether* to mock. `PUBLIC_API_URL` is optional and falls back to
 | Schema class     | PascalCase + suffix                                                                                                         | `ProgramCreate`, `ProgramRead`, `ProgramUpdate` |
 | Router prefix    | matches API contract, baked into the router; mounted with no `prefix=`                                                      | `/admin/programs`                               |
 | Second prefix    | feature spans two mounts → second `APIRouter` in its own module (`admin_router.py`, `offering_router.py`)                    | `features/student/admin_router.py`              |
-| Session dep      | `_get_db` (there is no public `get_db`)                                                                                     | `Depends(_get_db)`                              |
-| Transactions     | `flush()` in services; the single `commit()` lives in `_get_db`                                                              | —                                               |
+| Session dep      | `DbSession` (`Annotated[AsyncSession, Depends(_get_db, scope="function")]`; there is no public `get_db`) | `DbSession`                                     |
+| Transactions     | `flush()` in services; the single `commit()` lives in `_get_db`, function-scoped so it lands before the response (ADR-098) | —                                               |
 | Frontend store   | one `store.svelte.ts` per slice; `$state` runes inside                                                                   | `store.svelte.ts`                              |
 | Frontend service | camelCase verbs, `const` arrow exports, no `fetch` outside the client                                                     | `listPrograms()`, `openSession()`              |
 | Frontend schema  | Zod; `<scope><Entity><Action>Schema` + a PascalCase `…Input` inferred type                                              | `adminStudentCreateSchema`, `AdminStudentCreateInput` |

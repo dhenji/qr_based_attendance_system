@@ -419,7 +419,10 @@ Notes:
 - A user's own row has no Lockout button; self-recovery uses the forgot-password flow.
 - Successful password login resets the escalation level.
 - Admins created or reset with a temporary password set a security question
-  during their first login; super-admin accounts use the password-only flow.
+  during the forced password change if no complete pair is stored yet; students, professors,
+  and Super Admins use the password-only flow. Setting the permanent password
+  rotates the session in place, so the admin stays signed in and lands in the
+  portal instead of being returned to the login page.
 - Super Admins manage their break-glass recovery code from **Profile → Recovery Code**
   (password-verified). The code is single-use: after a successful password
   recovery it is consumed and must be rotated via the same form. Forgot-password

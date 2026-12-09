@@ -301,6 +301,7 @@
 | SH-AU-7 | ADR-054     | MFA backup codes                                       | User with MFA enabled              | Generate backup codes → logout → login + MFA via backup code | 10 single-use codes returned once; a code verifies MFA once and is rejected on reuse; regenerating invalidates old codes |
 | SH-AU-8 | —           | Password policy incl. symbol                           | Register / change / reset password | Submit password without a symbol                 | Rejected (policy: 8+ chars, 1 upper, 1 lower, 1 number, 1 symbol — wireframes.md:1903)                           |
 | SH-AU-9 | —           | Session-expiry redirects land on `/auth/login` with a reason | Logged into any portal          | A: let the idle timer fire (shortened `IDLE_TIMEOUT_MINUTES_*` + `IDLE_WARNING_MINUTES`); B: corrupt `attendly_refresh_token` in localStorage (or change the password in another session) then trigger any authenticated request; C: sign out in a second tab | A → `/auth/login?reason=idle` (never the landing page), and the warning modal flips to its "Signed out" end-state (Stay signed in hidden) instead of vanishing; B → transparent refresh fails, tokens cleared, `/auth/login?reason=session_expired`; C → the other tab lands on `?reason=signed_out_elsewhere`; the login page renders the matching notice for each reason |
+| SH-AU-10 | #510       | First-login password change rotates the session | Plain admin holds an admin-issued temporary password and no stored question | Login → forced change-password with a security question/answer → open any admin page → reload | `200 TokenResponse`; the client stores the replacement pair (the old access token 401s, the old refresh token 400s); the replacement token's first request (`/auth/me`) succeeds immediately because the transaction commits before the response is sent (ADR-098); the admin lands in the portal without `?reason=session_expired`; the temporary password is rejected on the next login; students, professors, and Super Admins complete the same flow without a question |
 
 ---
 
@@ -405,7 +406,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1157 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1169 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |
@@ -429,7 +430,7 @@ migration, never the model**.
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
 | Backup pipeline | host needs `openssl enc` with AEAD (`-aes-256-gcm`) | `performance-benchmarks.md` §7 — currently environment-blocked |
-| Frontend E2E tests | no Playwright suite yet; Vitest covers 329 unit/component cases in 39 files (thresholds 20/16/15/23) | manual |
+| Frontend E2E tests | no Playwright suite yet; Vitest covers 331 unit/component cases in 40 files (thresholds 20/16/15/23) | manual |
 
 CI **reports**; it only blocks a merge once all four jobs are added as required
 status checks in branch protection, which is repository settings rather than a

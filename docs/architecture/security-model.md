@@ -19,7 +19,7 @@
 | T3  | **QR relay** — student sends session code/QR to off-site friend | Medium   | GPS geofence (Haversine) validates student device location against course/session coordinates. Offline scans validated on sync; `session_expired` rejection for late submissions.                                                   | D12, D16, D27                            |
 | T4  | **Sibling confusion** — twin/brother scans                 | Low      | Partially mitigated. Server-side cosine similarity now runs against the enrolled embedding, but no PAD CNN and provenance remains client-asserted. Acknowledged by instructor as accepted risk. | D31, ADR-068                      |
 | T5  | **GPS spoof** — fake GPS coordinates                       | Medium   | Client-side GPS validation is UX-only; server re-validates on sync. Device integrity attestation (future). Known gap: spoofed GPS passes server check if `scanned_at` is valid. Accepted for MVP.                                   | — (no formal decision; MVP-accepted gap) |
-| T6  | **Token theft** — JWT stolen                               | High     | Short-lived JWTs (15 min access, 7 day refresh). MFA available via TOTP, revocable by the user. Argon2id for password hashing. Account lockout after failed attempts. A stolen 7-day refresh token outlives an MFA disable — see *Password & Account Security*. | D32                                      |
+| T6  | **Token theft** — JWT stolen                               | High     | Short-lived JWTs (15 min access, 7 day refresh). MFA available via TOTP, revocable by the user. Argon2id for password hashing. Account lockout after failed attempts. Revocation is coarse: a per-account `token_version` bump (logout, password change/reset, MFA disable) invalidates every outstanding token — see *Password & Account Security*. | D32                                      |
 | T7  | **Session code brute-force**                               | Medium   | HMAC-derived 8-char codes from a server-only secret. 62^8 ≈ 2.18 × 10^14 possibilities. The verify endpoint is rate-limited at 10 attempts/min per IP (`VERIFY_CODE_RATE_LIMIT_*`, `student/router.py`). Codes expire with the session. | D18 |
 | T8  | **Offline scan manipulation** — modify `scanned_at`        | Medium   | Server compares `scanned_at` against `session.expires_at`. Expired → `rejected` with reason `session_expired`. Client timestamp is untrusted input.                                                                                 | D16                                      |
 | T9  | **Embedding theft from device**                            | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server stores plaintext JSON today — AES-256-GCM is the D28 design, not implemented.                                                                                                                                       | D28                                      |
@@ -114,25 +114,27 @@ Student enters session code (or scans a session QR if one is available) → serv
 | MFA                    | TOTP (RFC 6238) via authenticator app; user-revocable via `POST /auth/mfa/disable` (password-verified), which also clears the TOTP secret and invalidates every unconsumed backup code |
 | Password policy        | Min 8 chars, mixed case + number + symbol (wireframes.md:1903) |
 | `must_change_password` | Set by admin **account creation and admin reset only**. There is no first-login trigger |
-| Security question      | Answer Argon2id-hashed; question stored readable (see ADR-056). Non-super-admin first login captures it; super-admin is unaffected |
+| Security question      | Answer Argon2id-hashed; question stored readable (see ADR-056). A plain admin's first login with a temporary password captures it; students, professors, and super-admins are unaffected |
 
 Disabling MFA requires the current password, not a fresh TOTP code: reaching the
 route at all required completing the MFA challenge at login, so the bearer token
 in hand is already proof of the second factor.
 
-**What disabling does not do:** it cannot revoke credentials that already exist.
-Tokens are stateless JWTs and there is no revocation list (D32/D51), so a refresh
-token minted while MFA was on stays usable until it expires on its own 7-day
-life. Someone who logged in before the disable can keep refreshing. Evicting
-them needs a per-user `tokens_valid_from` / session-version column checked at
-refresh — not built. Until then, disabling MFA reduces the *next* login's
-exposure; it is not a way to kick an existing session out.
+**What disabling does not do:** it cannot retire one device selectively. Tokens
+are stateless JWTs, and the only revocation lever is a coarse per-account
+`users.token_version` bump checked by both the access-token dependency and the
+refresh exchange. `POST /auth/mfa/disable` bumps it, so every previously issued
+token stops working — but the endpoint returns `204` with no replacement pair,
+so the acting client is signed out on its next request (the same 401 →
+failed-refresh shape that issue #510 fixed for password changes). Finer-grained
+per-session revocation would need a session table; not built.
 
 ### Session and token lifecycle (current)
 
 - Access tokens expire after 15 minutes; refresh tokens after 7 days. The client transparently refreshes on 401 and retries once; concurrent 401s share a single in-flight refresh.
 - Idle timeout is backend-owned and role-based (student 45 min, professor 30 min, admin 15 min by default), exposed via `GET /auth/session-policy`. Server-side idle enforcement rejects requests whose `last_activity_at` exceeds the configured window.
 - Logout and security-sensitive changes increment `token_version`, invalidating all outstanding JWTs. `POST /auth/logout` revokes server-side.
+- A password write revokes **and replaces**: `/auth/change-password` and both password-reset endpoints return a replacement pair minted at the new `token_version` (the reset routes return an MFA challenge instead for MFA-enabled accounts), so the acting client survives its own credential change while every other session is invalidated (issue #510).
 - Cross-tab logout redirects to login with `?reason=signed_out_elsewhere` and shows a notice; idle timeout and same-tab session expiry redirect to `?reason=idle` / `?reason=session_expired` respectively.
 - Tokens are stored in `localStorage` (XSS exposure). See the idle-session implementation plan for the proposed hardening.
 
@@ -143,7 +145,7 @@ exposure; it is not a way to kick an existing session out.
 - Access tokens expire after 15 minutes; refresh tokens after 7 days (absolute ceiling, never extended by activity).
 - Idle timeout is backend-owned and role-based (student 45 min, professor 30 min, admin 15 min by default), exposed via `GET /auth/session-policy`; the frontend mirrors it for the warning modal and countdown, with `PUBLIC_IDLE_*` as early-load fallbacks.
 - Server-side idle enforcement rejects requests whose `last_activity_at` is older than the configured window; `last_activity_at` is updated at most once per minute per account.
-- Logout and security-sensitive changes (password change/reset, MFA disable, admin deactivation, lockout actions) increment `token_version`, invalidating all outstanding JWTs.
+- Logout and security-sensitive changes (password change/reset, MFA disable, admin deactivation, lockout actions) increment `token_version`, invalidating all outstanding JWTs. A password change/reset returns a replacement pair to the acting client at the new version, so that session continues while other devices are revoked. The version bump is committed before the response is sent (`_get_db` is function-scoped), so the replacement pair is accepted by the client's immediate follow-up request — see ADR-098 for the ordering hazard this closes.
 - Logout is best-effort server-side: the client refreshes the access token first if needed so revocation still succeeds after expiry.
 - Expiry always resolves to the login page with a reason parameter: idle timeout → `?reason=idle`, an unrecoverable refresh (expired/revoked refresh token) → `?reason=session_expired`, a sign-out in another tab → `?reason=signed_out_elsewhere`. A rejected refresh also clears tokens and notifies the auth store, which performs the same-tab redirect; 401 responses never carry `WWW-Authenticate`, so the browser's native auth dialog cannot appear.
 - There is no cross-device session list; revocation is coarse (all sessions for the account).
@@ -352,7 +354,7 @@ One endpoint is conspicuously absent, and it is not an oversight worth assuming:
 
 - **`POST /auth/refresh`** — token rotation has no limiter. Rotation is authenticated by the
   refresh token itself, which is high-entropy and already rate-limits its own usefulness (a stolen
-  token is usable until it expires, per T6/D32); a limiter would primarily blunt the legitimate
+  token is usable until it expires or the account's `token_version` is bumped, per T6/D32); a limiter would primarily blunt the legitimate
   case of a client retrying with an expired token.
 
 The other one that used to be missing is now throttled:
