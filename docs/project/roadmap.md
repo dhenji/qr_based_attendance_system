@@ -120,7 +120,8 @@
 
 | ID  | Decision                                                                                    |
 | --- | ------------------------------------------------------------------------------------------- |
-| D28 | Face enrollment: 3 photos (front/left/right); 512-d embedding (MobileFaceNet) implemented; encryption at rest not implemented || D38 | Remove Year+Section Promotion; replace with Academic Structure Updates                      |
+| D28 | Face enrollment: 3 photos (front/left/right); 512-d embedding (MobileFaceNet) implemented; encryption at rest not implemented |
+| D38 | Remove Year+Section Promotion; replace with Academic Structure Updates                      |
 | D40 | Admin nav: Dashboard · Students · Professors · Programs · Analytics · Audit Logs · Settings |
 | D43 | Multi-angle enrollment reduced to 3 photos                                                  |
 
@@ -179,11 +180,11 @@
 ### Deliverables
 
 - Scan flow (D27, as amended by ADR-083):
-  1. Session entry (type code; session QR payload exists but is not rendered yet)
+  1. Session entry (type the code, scan/paste the join QR, or open the join link)
   2. Student-number confirmation → resolve from token → enrollment check
-  3. Session-QR camera (mandatory on the manual-code path) or skip if a QR was scanned
-  4. Liveness challenge (blink → left → right); server-side embedding comparison (D31)
-  5. GPS geofence + submit; result overlay (present/late/rejected/pending)
+  3. Location check (bounded GPS fix, distance/radius pre-check)
+  4. Liveness challenge (blink → left → center → right → center); server-side embedding comparison (D31)
+  5. Submit; result overlay (present/late/rejected/pending)
 - Offline queue: pending records stored client-side, synced with exponential backoff (D16)
 - `scanned_at` server-side validation on sync
 - Embedding pull-on-login (version-gated) (D29)

@@ -365,6 +365,8 @@ Coverage is reported to `frontend/coverage/` (gitignored) and uploaded as the
 | `@sveltejs/kit`            | SvelteKit framework                |
 | `svelte`                   | Svelte 5 (runes)                   |
 | `html5-qrcode`             | QR code scanning                   |
+| `qrcode`                   | Session join-QR generation (professor live page) |
+| `leaflet`                  | Classroom map picker               |
 | `zod`                      | Schema validation                  |
 | `@mediapipe/tasks-vision`  | FaceLandmarker WASM runtime + model (the only ML model in the project) |
 | `vitest`                   | Unit/component test runner |

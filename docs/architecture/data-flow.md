@@ -40,22 +40,17 @@ sequenceDiagram
     API->>DB: Check enrollment + duplicate scan
     API-->>S: 200 {enrolled, already_scanned, student}
 
-    Note over S,DB: Step 3 — Session QR Camera (current UI)
+    Note over S,DB: Step 3 — Location Check (current UI)
 
-    S->>S: QRScanner reads the session code
-    S->>API: POST /student/sessions/verify-code {code}
-    Note right of S: Session discovery only — it never reads a student ID.<br>The professor UI currently shows the session code, not a rendered QR.
+    S->>S: Bounded GPS fix + Haversine distance/radius pre-check (client-side only)
+    Note right of S: The fix is held for submit; the server repeats the<br>geofence check on POST /student/attendance/scan.
 
-    Note over S,DB: Step 4 — GPS + Face Liveness (D27.3–D27.4)
+    Note over S,DB: Step 4 — Face Liveness (D27.3–D27.4)
 
     S->>S: MediaPipe FaceLandmarker WASM
-    S->>S: Challenge: Blink → Turn Left → Turn Right
+    S->>S: Challenge: Blink → Turn left → Center → Turn right → Center
     S->>S: EAR check (blink), PnP check (head turns)
     S->>S: Capture scan frame (live_face_image) — server computes embedding (MobileFaceNet) and score
-    S->>S: navigator.geolocation.getCurrentPosition() + Haversine pre-check
-    alt Outside geofence
-        S-->>S: Show error "Outside geofence"
-    end
 
     Note over S,DB: Step 5 — Submit Attendance
 
@@ -65,11 +60,11 @@ sequenceDiagram
     API->>API: 2. Verify session exists & is active + not expired
     API->>API: 3. Resolve student by token user_id; compare student_number
     API->>API: 4. Check enrollment (students.id → enrollments)
-<    API->>API: 5. Check face enrollment (students.face_embedding NOT NULL) → 403 face_not_enrolled
+    API->>API: 5. Check face enrollment (students.face_embedding NOT NULL) → 403 face_not_enrolled
     API->>API: 6. Check duplicate scan
     API->>API: 7. Validate geofence (server-side Haversine) — only when benchmark_mode is off
     API->>API: 8. Validate liveness evidence — only when benchmark_mode is off
-    API->>API: 9. Generate embedding from live_face_image (MobileFaceNet) or live_face_embedding; cosine_similarity vs enrolled; score band: < 0.65 → 403 face_mismatch; 0.65–0.70 → pending review
+    API->>API: 9. Generate embedding from live_face_image (MobileFaceNet) or live_face_embedding; cosine_similarity vs enrolled; score band: < 0.65 → 403 face_mismatch; 0.65–0.70 → accepted as present/late and flagged (liveness_evidence.review=true) for admin review
 
     API->>API: 10. Compute status (elapsed since max(session.created_at, session.scheduled_start_time)):<br>elapsed ≤ present_window → present<br>elapsed ≤ present_window + late_window → late<br>else → rejected
 
@@ -100,7 +95,7 @@ sequenceDiagram
 
     Note over S,IDB: Offline scan captured
 
-    S->>S: Steps 1–4 same as online scan (session code, ID confirmation, liveness, GPS)
+    S->>S: Steps 1–4 same as online scan (session code, ID confirmation, location check, liveness)
     S->>S: Local validation passes
     S->>IDB: INSERT INTO attendance_queue<br>{id: UUID, session_id, session_code, student_number,<br>payload: {gps, liveness_evidence, scanned_at},<br>status: "pending" (client queue state), attempts: 0}
     IDB-->>S: Stored locally

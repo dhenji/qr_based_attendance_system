@@ -48,7 +48,7 @@ If you haven't registered yet:
 
 ## 2. Dashboard & Quick Actions
 
-[FIG: Professor Dashboard with KPI cards (Sessions Today, Students, Avg Rate), Today's Sessions list with Program/Year badges, Quick Actions: [+ New Session], [Export Report]]
+[FIG: Professor Dashboard with KPI cards (Sessions Today, Students, Avg Rate), Today's Sessions list with Program/Year badges, Quick Actions: [+ New Session], [View Reports]]
 
 ### 2.1 KPI Cards
 
@@ -70,7 +70,7 @@ Each row shows:
 | Button              | Action                                                                                                                             |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | **[+ New Session]** | Opens the _selector variant_ ([Section 3.2](#32-session-creation-variants))                                                        |
-| **[Export Report]** | Deep-links to [Export](../design/wireframes.md#38-professor-export---professorattendanceexport) with today's date range pre-filled |
+| **[View Reports]**  | Opens `/professor/reports` with the shared report filters                                                                           |
 
 ---
 
@@ -227,7 +227,10 @@ When `session.status` is `closed` (manually closed via **[Close]** or auto-expir
 
 ### 5.4 Export
 
-Click **[📥 Export]** → [Export screen](#8-export) with current filters pre-applied.
+The attendance table has two actions: **[Print]** opens the browser print dialog
+for the current view, and **[Export CSV]** downloads every row matching the
+current filters (not just the visible page). A very large result set is capped;
+narrow the date range for the full export.
 
 ---
 
@@ -388,7 +391,7 @@ Click **[📥 Export]** → [Export screen](#8-export) with current filters pre-
 | Session History         | `/professor/sessions/history`            |
 | My Courses              | `/professor/courses`                     |
 | Reports                 | `/professor/reports`                     |
-| Export                  | `/professor/attendance/export`           |
+| Export                  | `/professor/attendance` (CSV) · `/professor/reports` (CSV + print-to-PDF) |
 | Profile                 | `/professor/profile`                     |
 | Settings                | `/professor/settings`                    |
 

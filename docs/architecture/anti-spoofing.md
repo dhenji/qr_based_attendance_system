@@ -226,7 +226,8 @@ in evidence, writes audit row.
 ## Liveness grading
 
 `_validate_liveness_evidence` (`attendance/service.py:166`): fixed
-blink → left → right challenge (D31).
+blink → left → right evidence contract (D31); the shipped UI adds center
+prompts between the turns.
 
 - All three booleans must be true.
 - `ear_samples` non-empty; mean in `[0.05, 0.5]`.

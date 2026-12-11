@@ -392,8 +392,9 @@ Seed 3 excuse requests to exercise all D21 paths:
 - D28: admin-enrolled faces (real 512-d embedding generated server-side)
 - D29: pull-on-login version check
 - D30: offline verification with cached embedding — **design only, not implemented**
-- Edge case: students without face enrollment can still scan; the scan never
-  reads `face_embedding` and does not require enrollment
+- Edge case: students without face enrollment are refused at scan time with
+  403 `face_not_enrolled` (or 400 `stub_embedding` for a legacy stub);
+  enrollment is required before the first scan
 
 ---
 
@@ -457,7 +458,7 @@ Seed 1 backup log entry for display in admin settings:
 cd backend && python test_seed_data.py
 
 # Scaled seed for performance benchmarks (§3 of performance-benchmarks.md):
-cd backend && python test_seed_data.py --scale small    # 50 students (dev)
+cd backend && python test_seed_data.py --scale small    # 42 students (dev)
 cd backend && python test_seed_data.py --scale medium   # 500 students (pilot)
 cd backend && python test_seed_data.py --scale large    # 10,000 students
 cd backend && python test_seed_data.py --scale xl       # 50,000 students (multi-year)

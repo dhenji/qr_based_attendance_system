@@ -15,7 +15,7 @@
 | #   | Threat                                                     | Severity | Mitigation                                                                                                                                                                                                                          | Decision                                 |
 | --- | ---------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | T1  | **Buddy punching** — student scans for absent friend       | High     | Sequential scan: authenticated identity (JWT) → session code → student-ID confirmation → GPS geofence → liveness → server-side face match. Identity, session, geofence, and embedding comparison are server-enforced; `student_number` is comparison-only. Liveness evidence is client-generated but server-graded. | D27, D31, ADR-083 |
-| T2  | **Photo/video replay** — student shows phone photo of face | High     | Liveness challenge (blink → turn left → turn right) with MediaPipe FaceLandmarker WASM in the client. The server grades the *submitted* evidence and compares the live embedding to the enrolled template. This stops an honest client from being tricked, not a determined one. | D31                                      |
+| T2  | **Photo/video replay** — student shows phone photo of face | High     | Liveness challenge (blink → turn left → center → turn right → center) with MediaPipe FaceLandmarker WASM in the client. The server grades the *submitted* evidence and compares the live embedding to the enrolled template. This stops an honest client from being tricked, not a determined one. | D31                                      |
 | T3  | **QR relay** — student sends session code/QR to off-site friend | Medium   | GPS geofence (Haversine) validates student device location against course/session coordinates. Offline scans validated on sync; `session_expired` rejection for late submissions.                                                   | D12, D16, D27                            |
 | T4  | **Sibling confusion** — twin/brother scans                 | Low      | Partially mitigated. Server-side cosine similarity now runs against the enrolled embedding, but no PAD CNN and provenance remains client-asserted. Acknowledged by instructor as accepted risk. | D31, ADR-068                      |
 | T5  | **GPS spoof** — fake GPS coordinates                       | Medium   | Client-side GPS validation is UX-only; server re-validates on sync. Device integrity attestation (future). Known gap: spoofed GPS passes server check if `scanned_at` is valid. Accepted for MVP.                                   | — (no formal decision; MVP-accepted gap) |
@@ -25,7 +25,7 @@
 | T9  | **Embedding theft from device**                            | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server stores plaintext JSON today — AES-256-GCM is the D28 design, not implemented.                                                                                                                                       | D28                                      |
 | T10 | **Excuse abuse** — student fabricates excuse               | Low      | Excuse requests require professor approval. Prof-initiated excuses have audit trail (`excused_by`, `excused_at`). Evidence attachments stored immutably in S3-compatible storage.                                                   | D20, D21, D24                            |
 | T11 | **Man-in-the-middle**                                      | Medium   | HTTPS everywhere (production). CORS restricts frontend origin. Session QR payloads are **unsigned JSON** — the HMAC derives the *code*, not the payload, so a payload is tamperable by anyone who can read it (D18).                                                                                                                | D18                                      |
-| T12 | **DB dump exfiltration**                                   | High     | Backups encrypted AES-256-GCM with key from env (`BACKUP_ENCRYPTION_KEY`). Key rotation tracked via `encryption_key_version`.                                                                                                       | D39                                      |
+| T12 | **DB dump exfiltration**                                   | High     | Backups encrypted AES-256-GCM with key from env (`BACKUP_ENCRYPTION_KEY`). Key rotation tracked via `encryption_key_version`. **Known code defect:** the pipeline invokes `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects (`AEAD ciphers not supported`), so no backup completes on that toolchain — see `docs/deployment/backup-strategy.md`. | D39                                      |
 | T13 | **Queued scan payload theft from device**                   | Medium   | `attendance_queue` rows (incl. captured face image and liveness evidence) are stored in origin-scoped IndexedDB **without** the WebCrypto encryption applied to `face_embeddings`. Accepted for MVP: same-origin storage + XSS mitigations; encrypting the queue like embeddings is a future hardening item. | — (audit follow-up) |
 | T14 | **XSS / clickjacking / MIME confusion**                     | Medium   | Nonce-based CSP blocks inline scripts and event handlers; `X-Frame-Options: DENY` blocks framing, `nosniff` blocks MIME confusion, and `Referrer-Policy` limits URL leakage. XSS can still read `localStorage` tokens until the Phase 10 HttpOnly-cookie migration (D51). | ADR-097 |
 
@@ -240,9 +240,9 @@ Client:
   → Not used for face comparison
 ```
 
-The last line — *use for offline face comparison* — has no counterpart on either
-side today: the server sends plaintext, the client encrypts its local cache, and
-no comparison is performed. See *Client-Asserted Biometrics*.
+The cached copy is not used for comparison — there is no offline local compare.
+Comparison happens server-side on submit (and on sync for queued scans) against
+the stored `students.face_embedding`. See *Client-Asserted Biometrics*.
 
 **Thresholds** (applied to the server-computed similarity between the enrolled
 and live embeddings):
@@ -253,7 +253,9 @@ and live embeddings):
 
 ### Liveness Protocol (D31)
 
-Fixed sequence: **blink → turn left → turn right**
+Fixed sequence: **blink → turn left → center → turn right → center**. The
+evidence contract carries the three core signals — blink, turn left, turn right;
+the center prompts are client-side guidance between turns.
 
 | Check      | Client-side method                     | Evidence submitted   | Server-side check |
 | ---------- | -------------------------------------- | -------------------- | ----------------- |
@@ -295,7 +297,7 @@ generated server-side from the submitted image, so the server performs a real
 comparison against the enrolled template instead of trusting a submitted score.
 Provenance (that the embedding came from the frames that passed liveness) is not
 cryptographically bound. Two specifics worth stating plainly:
-- `EAR_SAMPLES_MIN_COUNT` is **1**, so the three-step challenge is satisfiable
+- `EAR_SAMPLES_MIN_COUNT` is **1**, so the fixed challenge is satisfiable
   with a single asserted sample per position.
 - A client can still forge both fields; the server validates plausibility and
   performs the comparison, but cannot observe the user. This remains an
@@ -311,12 +313,12 @@ unimplemented.
 **What this does and does not protect.** The server-enforced parts of the scan —
 session code, authenticated identity + student-ID confirmation, GPS geofence —
 are what make T3, T5 and T8 accurate: those inputs are re-validated on sync.
-Liveness and the submitted face score stop an honest client from being tricked
+Liveness and the server-computed face score stop an honest client from being tricked
 with a photo or coerced into a lazy blink. They are an integrity signal recorded
 in the trail, **not an access control** against a modified client. Recorded as
 an accepted MVP gap in ADR-068 rather than left as an apparent oversight;
-treating `face_match_score` as a measurement is the mistake that section exists
-to prevent.
+treating `face_match_score` as proof that the captured frame is a live person is
+the mistake that section exists to prevent.
 
 One consequence worth stating for anyone reasoning about the scan pipeline: the
 geofence check (`outside_geofence`) is the only *biometric-adjacent* step that can
@@ -403,13 +405,13 @@ All sensitive operations are logged in the audit trail:
 | Professor assignment changes                     | Yes    | `assign` / `reassign` / `reopen` / `unassign` on `course_professor` |
 | Excuse create/approve/revoke                     | Yes    | `create` / `approve` / `reject` / `revoke` on `excuse`, plus the `attendance_records` each one restatus |
 | Session open/close                               | Yes    | `open` / `close` on `session`                   |
-| Face enrollment/re-enrollment                    | Yes    | `update` on `face_enrollment`. `revoke` exists as a service method but **no route exposes it**, so the row it would write is unreachable |
+| Face enrollment/re-enrollment/revoke             | Yes    | `update` for enroll/re-enroll and `revoke` for `DELETE /admin/face-enrollment/{student_id}`, both on `face_enrollment`; the embedding blob itself is never copied into the audit row |
 | Backup create/restore                            | Yes    | `create` on `backup`. **Restore is not implemented** — only download |
 | Academic structure changes (program/year/course) | Yes    | `create` / `update` / `archive` / `delete`      |
 | Schedule component changes                        | Yes    | `create` / `update` / `archive` on `offering_component` |
 | System settings changes                          | Yes    | `update` on `app_setting`, with the previous value |
 | Admin account creation                           | Yes    | `create` on `user`, with the role granted       |
-| Account lockout/unlock                           | Yes    | `lock` / `unlock` on `user`. **There is no standalone admin unlock** — an admin clears a lockout by resetting the password, which is audited as `password_reset` |
+| Account lockout/unlock                           | Yes    | `lock` / `unlock` on `user`; a successful login or password reset also audits `unlock`. Admin action on `/admin/users` → Lockout: release audits `unlock`, while reset counter / grant override / revoke override audit `update` — each carries a required reason (3–500 chars) in the audit `new_value` |
 | Failed login attempts                            | Yes    | `login_failed` on `user`, `performed_by` null    |
 | Password reset                                   | Yes    | `password_reset` on `user`, self-service (`performed_by` = the account) or admin-initiated (`performed_by` = the admin) |
 | MFA disable                                      | Yes    | `update` on `user` (`mfa_enabled` only)          |

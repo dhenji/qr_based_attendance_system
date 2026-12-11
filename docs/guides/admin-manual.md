@@ -324,7 +324,7 @@ Access via **System Settings** → **Academic Structure Updates** → **[Edit Pr
 **Backup Scope** ([D39](../project/decision-log.md)):
 
 - **Full dump**: `pg_dump -Fc` of **EVERY table** — nothing excluded by default
-- **Encryption**: AES-256-GCM with key from `BACKUP_ENCRYPTION_KEY` (key version tracked)
+- **Encryption**: AES-256-GCM with key from `BACKUP_ENCRYPTION_KEY` (key version tracked). **Known code defect:** the pipeline invokes `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects (`AEAD ciphers not supported`), so backups fail on that toolchain — see `docs/deployment/backup-strategy.md`
 - **Compression**: gzip
 - **Storage**: Local (`BACKUP_LOCAL_DIR`) or S3-compatible (`BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`) via `BACKUP_STORAGE_TYPE`
 - **Retention**: Last 30 daily + 12 monthly (pruned automatically)
@@ -335,7 +335,7 @@ Access via **System Settings** → **Academic Structure Updates** → **[Edit Pr
 1. Go to **System Settings** (`/admin/system/settings`)
 2. Click **[💾 Backup Now]** in the Full Database Backup section
 3. Wait for completion — status updates to "Healthy" with timestamp
-4. Click **[📥 Download]** to retrieve the encrypted `.dump.gz.enc` file
+4. Click **[📥 Download]** to retrieve the encrypted `.sql.gz.enc` file
 
 ### 7.2 Analytics Export
 
@@ -370,7 +370,7 @@ Separate from backups — exports aggregated reporting data (CSV/PDF) without to
 | **Attendance Snapshot**  | `/admin/analytics?tab=attendance`     | Cross-course attendance summary (Analytics → Attendance tab) |
 | **Audit Logs**           | `/admin/audit-logs`                   | System-wide action log with filters                   |
 | **Archive**              | `/admin/students/archive`             | View/restore/permanently delete archived students     |
-| **Liveness Review**      | `/admin/attendance/liveness-review`   | Manual review of flagged/borderline scans (face review band 0.65-0.70, or geofence uncertainty). Rows are provisional `present`/`late` scans; if no action is taken the provisional status stands and counts in reports. Approve confirms, Reject overrides to `rejected` (audit row + optional note). `liveness_evidence.review_reason` records why the row was flagged. |
+| **Liveness Review**      | `/admin/attendance`                   | Manual review of flagged/borderline scans (face review band 0.65-0.70, or geofence uncertainty). Rows are provisional `present`/`late` scans; if no action is taken the provisional status stands and counts in reports. Approve confirms, Reject overrides to `rejected` (audit row + optional note). `liveness_evidence.review_reason` records why the row was flagged. |
 | **Admin Users**          | `/admin/users`                        | Manage user accounts (Admin and Super Admin; role-restricted) |
 | **Face Enrollment**      | `/admin/students` → **Enroll face**   | Upload 3 photos or capture them via live camera; remove an existing enrollment (modal; real 512-d embedding) |
 

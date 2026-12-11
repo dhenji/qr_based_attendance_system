@@ -18,13 +18,15 @@ Key properties:
 
 - **Admin-enrolled, not self-enrolled** (D28): only administrators may upload face
   photos. Students cannot upload their own face data. Embeddings are generated
-  server-side with MobileFaceNet ONNX when available (landmark fallback otherwise).- **3-photo enrollment** (D43): front, left, right — chosen over 1 (too brittle) and
+  server-side with MobileFaceNet ONNX when available (landmark fallback otherwise).
+- **3-photo enrollment** (D43): front, left, right — chosen over 1 (too brittle) and
   5 (diminishing returns).
 - **Pull-on-login distribution** (D29): devices fetch the latest embedding on login
   by comparing a version integer; no push/WebSocket infrastructure required.
 - **Offline-capable** (D30): the queue stores liveness evidence; the live
   embedding is generated server-side from the submitted image, so only evidence
   and the image sync to the server.
+
 ---
 
 ## 2. Enrollment Flow (Admin)
@@ -41,17 +43,19 @@ Admin picks student → Student Management → Enroll face modal
 └────────────┬────────────────────┘
              │
              ▼
-    Server validates non-empty, size, image/*
+    Server validates non-empty + size, then decodes and runs the quality gates
         │
-        ├─ FAIL → 400 invalid_image, show reason
+        ├─ FAIL → 400/422 naming the photo and gate, show reason
         │
         ▼
     All 3 valid
         │
         ▼
 Server generates a 512-d embedding (MobileFaceNet, landmark fallback
-        │  otherwise), averages front/left/right, and stores a FACEEMB1 blob
-        │  (shared/face_embeddings.serialize_embedding).        ▼
+otherwise), averages front/left/right, and stores a FACEEMB1 blob
+(shared/face_embeddings.serialize_embedding).
+        │
+        ▼
 Stores ONE JSON blob in students.face_embedding BYTEA (plaintext today)
         │
         ├─ Bumps face_embedding_version
@@ -59,7 +63,7 @@ Stores ONE JSON blob in students.face_embedding BYTEA (plaintext today)
         ├─ Overwrites any previous enrollment (supersedes old vectors)
         │
         ▼
-Enrollment is recorded; the scan still runs liveness only (no face match)
+Enrollment is recorded; scans match the live embedding against this blob
 ```
 
 ### 2.1 Quality Gates — Implemented
@@ -180,7 +184,7 @@ Decryption is client-side only; the raw embedding never touches localStorage une
   `face_embedding_version`.
 - The next time the student logs in, the pull-on-login handshake detects the
   version bump and re-downloads the new embedding.
-- Historical attendance records retain the `face_match_score` submitted at scan
+- Historical attendance records retain the `face_match_score` computed at scan
   time; re-enrollment does not retroactively alter past scores.
 
 ### 3.3 Revocation Policy
@@ -195,13 +199,11 @@ Both triggers increment the version rather than leaving it alone: that is what i
 cached copy on the device. The original row claiming the version is "NOT reset" was wrong —
 archive bumps it, same as the revoke path it was contrasted with.
 
-When `face_embedding IS NULL`, the scan flow does not check it at all — there is
-no face-match gate to skip, and step 4 (liveness) runs regardless.
-⚠ **The `liveness_evidence: "face_not_enrolled"` branch below does not exist** — that string is
-in no source file. The student is not blocked, but the "flagged in the liveness review queue"
-outcome is likewise unverified: the review queue is read by the admin liveness dashboard from
-records whose status is pending, and an unenrolled student produces no such record. Treat this
-row as specified-but-unimplemented.
+When `face_embedding IS NULL` (or still holds a legacy stub), the scan is
+refused before liveness runs: `AttendanceService._require_face_enrollment`
+raises 403 `face_not_enrolled`, and a deserialization/stub check raises 400
+`stub_embedding`. Re-enrollment is required; there is no liveness-only path for
+an unenrolled student.
 
 ---
 
@@ -219,11 +221,16 @@ Step 5: Write attendance record
 
 ### 4.1 Liveness Challenge (D31)
 
-A **fixed sequence** — no randomization:
+A **fixed sequence** — no randomization. The shipped UI walks through six
+prompts (blink → turn left → center → turn right → center → done), while the
+evidence contract carries the three core signals:
 
 1. **Blink** — user closes and opens eyes; EAR drops below threshold then recovers
 2. **Turn left** — user rotates head ~30° left; detected via face mesh landmark shift
 3. **Turn right** — user rotates head ~30° right
+
+The two center prompts are client-side guidance between turns; they are not
+separate server-side checks.
 
 All processing is **client-side** via MediaPipe FaceLandmarker WASM. The client
 generates:
@@ -248,11 +255,12 @@ and non-empty PnP evidence); it does not observe the user. See
 ### 4.2 Embedding Comparison — Implemented
 
 Enrollment stores a real `FACEEMB1` embedding blob. During a scan the server
-resolves the student from the token, deserializes `students.face_embedding`
-and the client-supplied `live_face_embedding`, and computes
+resolves the student from the token, deserializes `students.face_embedding`,
+and generates the live embedding server-side from `live_face_image` via
+MobileFaceNet (landmark fallback). When the image is absent it accepts the
+client-supplied `live_face_embedding` as a fallback. It then computes
 `cosine_similarity(ref_emb, live_emb)`. The resulting score drives the bands in
-§4.3. The live embedding is derived from MediaPipe landmarks captured during
-the liveness challenge; the server cannot verify that provenance.
+§4.3. The image is client-captured, so the server cannot verify its provenance.
 
 ### 4.3 Score Bands & Outcomes
 
@@ -269,7 +277,7 @@ Thresholds are configurable via environment variables:
 
 | Variable                 | Default | Description                                            |
 | ------------------------ | ------- | ------------------------------------------------------ |
-| `FACE_MATCH_THRESHOLD`   | `0.70`  | Score at or above which the submitted value auto-passes |
+| `FACE_MATCH_THRESHOLD`   | `0.70`  | Score at or above which the computed similarity auto-passes |
 | `FACE_REVIEW_BAND_LOW`   | `0.65`  | Lower bound of the review band                         |
 | `FACE_EMBEDDING_VERSION` | `1`     | Embedding format version (for future model migrations) |
 
@@ -279,8 +287,9 @@ When the device is offline:
 
 1. The client performs the liveness challenge; no embedding comparison is
    performed.
-2. `liveness_evidence` and `live_face_embedding` are stored in the local sync
-   queue.
+2. `liveness_evidence` and the captured `live_face_image` are stored in the
+   local sync queue (the client may also queue a `live_face_embedding`
+   fallback).
 3. On sync, the server resolves the student from the token, grades the
    evidence, and computes cosine similarity between the enrolled and live
    embeddings.
@@ -311,7 +320,7 @@ Submitted with every scan request (online or queued offline):
       "yaw": 12.5
     }
   },
-  "live_face_embedding": "<base64 FACEEMB1 blob>",
+  "live_face_image": "<base64 captured frame>",
   "scanned_via": "qr_camera",
   "scanned_at": "2026-08-25T07:12:33Z"
 }
@@ -319,8 +328,10 @@ Submitted with every scan request (online or queued offline):
 
 `student_number` is a confirmation check only — the server resolves the student
 from the bearer token. `scanned_via` defaults to `qr_camera` because the SPA does
-not send it today. `live_face_embedding` is derived from landmarks captured
-during the liveness challenge; the server compares it to the enrolled template.
+not send it today. The SPA sends `live_face_image`; the server generates the live
+embedding from it (MobileFaceNet, landmark fallback) and compares it to the
+enrolled template. `live_face_embedding` remains an optional client-supplied
+fallback for queued or non-SPA clients.
 
 The server stores the full bundle in `attendance_records.liveness_evidence`
 (JSONB) and the numeric score in `attendance_records.face_match_score`
@@ -339,13 +350,12 @@ The server stores the full bundle in `attendance_records.liveness_evidence`
 | GET    | `/student/me/face-embedding`                 | Student | Version-gated pull; returns embedding + version only if version > client's cached version |
 
 `GET /student/me/face-embedding` returns **404 `face_embedding_not_found`** when the student has
-no embedding. That code is defined in `features/student/exceptions.py` (not `face_enrollment`’s, which
-raises only `invalid_image`) and is documented in `api-contracts.md:1205`, but was missing from
-this table.
+no embedding. That code is defined in `features/student/exceptions.py` (not `face_enrollment`’s) and
+is documented in `api-contracts.md`, but was missing from this table.
 
-The enrollment feature raises exactly one code — `invalid_image` (§2.1); the 404 above comes
-from the student slice. `no_face_detected`, `multiple_faces` and `quality_too_low` are contract
-codes with no implementation anywhere.
+The enrollment feature raises `invalid_image` (400, empty/oversized/undecodable),
+`no_face_detected` (400), `multiple_faces` (400) and `quality_too_low` (422) — see §2.1.
+The 404 above comes from the student slice.
 
 ---
 
@@ -353,7 +363,8 @@ codes with no implementation anywhere.
 
 | Limitation         | Status                | Notes                                                                                                                                                                                                                      |
 | ------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Server-side face matching | **Implemented** | The live embedding is generated server-side (MobileFaceNet, with landmark fallback) from the submitted image, then compared via cosine similarity against the stored enrolled embedding; thresholds `FACE_MATCH_THRESHOLD` (0.70) / `FACE_REVIEW_BAND_LOW` (0.65). Provenance remains client-asserted. || Sibling confusion  | **Partially mitigated** | Server-side matching now runs, but no PAD CNN; twin separation remains an accepted risk (D31). |
+| Server-side face matching | **Implemented** | The live embedding is generated server-side (MobileFaceNet, with landmark fallback) from the submitted image, then compared via cosine similarity against the stored enrolled embedding; thresholds `FACE_MATCH_THRESHOLD` (0.70) / `FACE_REVIEW_BAND_LOW` (0.65). Provenance remains client-asserted. |
+| Sibling confusion  | **Partially mitigated** | Server-side matching now runs, but no PAD CNN; twin separation remains an accepted risk (D31). |
 | Photo/video replay | Partially mitigated   | The fixed blink + turn challenge raises the cost of casual replay, but the evidence is client-asserted; a modified client can forge it. Video replay remains a theoretical vector (acknowledged).                          |
 | Model staleness    | Implemented           | Enrollment now generates a real 512-d embedding (MobileFaceNet ONNX, landmark fallback). If the model or algorithm changes, bump `FACE_EMBEDDING_VERSION` and re-enroll the roster. |
 

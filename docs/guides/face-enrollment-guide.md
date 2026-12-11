@@ -43,10 +43,10 @@ Face enrollment accepts **3 image files** (front, left, right) per student
 - **Encryption**: The database blob is plaintext today. The student's
   browser caches a pulled copy with AES-GCM in IndexedDB.
 
-> **Enrollment is not required to scan.** Students without an enrollment can
-> complete liveness and submit attendance. The scan never reads
-> `students.face_embedding`, so do not tell students that their face is being
-> compared.
+> **Enrollment is required to scan.** The server refuses an unenrolled student
+> with 403 `face_not_enrolled` (or 400 `stub_embedding` for a legacy stub), and a
+> scan compares the live embedding against the stored enrollment. Students must
+> be enrolled before their first scan.
 
 ---
 
@@ -117,8 +117,8 @@ front, left, and right angles automatically.
 1. Click **[Upload enrollment]** (or finish a camera capture) and confirm the
    **confirmation overlay** that opens ("Confirm face enrollment upload" /
    "Remove face enrollment?").
-2. The server validates that each file is non-empty, within the size limit, and
-   has an `image/*` content type.
+2. The server validates that each file is non-empty and within the size limit,
+   then decodes the bytes and runs the six quality gates.
 3. On success, the modal shows `Enrolled (vN)` and the roster **Face** column
    updates after refresh.
 4. The student's Profile (`/student/profile`) and Settings
@@ -126,7 +126,8 @@ front, left, and right angles automatically.
 
 > **Distribution**: The student's browser can pull the blob on login
 > ([D29](../project/decision-log.md) — pull-on-login, version-gated) and caches
-> it encrypted in IndexedDB. Nothing compares it.
+> it encrypted in IndexedDB. The cached copy is not used for comparison; the
+> server compares the live embedding against the stored enrollment on each scan.
 
 ---
 
@@ -138,7 +139,7 @@ front, left, and right angles automatically.
 | ----------------- | ----------------------------------------------------- |
 | **Non-empty file**| Rejected with 400 `invalid_image`                     |
 | **Size limit**    | Rejected with 400 `invalid_image` when over the limit |
-| **Content type**  | Must start with `image/`; otherwise 400 `invalid_image` |
+| **Image format**  | Bytes must decode as a supported image; otherwise 400 `invalid_image` (content type is not trusted) |
 | **Student exists**| 404 `student_not_found`                               |
 | **Face detection**| 400 `no_face_detected` when no face is found |
 | **Multiple faces**| 400 `multiple_faces` when more than one face is found |
@@ -148,10 +149,10 @@ front, left, and right angles automatically.
 
 | Failure                   | Cause                                              | Solution                                              |
 | ------------------------- | -------------------------------------------------- | ----------------------------------------------------- |
-| "Upload failed"           | Network error; file too large; wrong content type  | Retry; check file size and that it is JPG/PNG/WebP    |
+| "Upload failed"           | Network error; file too large; unsupported/corrupt image | Retry; check file size and that it is JPG/PNG/WebP    |
 | "Student not found"       | Wrong student ID; archived student                 | Verify the student is active                          |
 | "Photo is empty"          | Selected file has no content                       | Re-select a valid image                               |
-| Faculty reports no match  | **No matching exists in this build**               | Explain that only liveness runs; escalate as a product gap |
+| Faculty reports no match  | Server-side score below the match threshold (different person, poor lighting, or stale enrollment) | Re-enroll if the student's appearance changed; otherwise treat as a genuine mismatch |
 
 ---
 
@@ -160,9 +161,11 @@ front, left, and right angles automatically.
 ### 5.1 Server-Side Processing
 
 1. Three files arrive as multipart form data.
-2. The server validates non-empty content, size, and `image/*` content type.
-3. **No ResNet inference runs.** `_stub_embedding_blob` writes the zero-filled
-   JSON shown in §1.
+2. The server validates non-empty content and size, decodes the bytes, and runs
+   the six quality gates.
+3. `shared/face_embedding_generator.generate_embedding_from_images` produces a
+   real 512-d `FACEEMB1` embedding (MobileFaceNet ONNX, landmark fallback) by
+   averaging the front/left/right vectors.
 4. Sets `face_enrolled_at` and increments `face_embedding_version`.
 5. Writes an audit row for the enrollment metadata. The blob itself is excluded
    from the audit snapshot.
@@ -261,11 +264,11 @@ Use this script when explaining enrollment to students:
 
 | Issue                                    | Cause                                                | Solution                                              |
 | ---------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------- |
-| "Upload failed"                          | Network error; file too large; wrong content type    | Retry; check file size and image type                 |
+| "Upload failed"                          | Network error; file too large; unsupported/corrupt image | Retry; check file size and image type                 |
 | "Student not found"                      | Wrong student ID; archived student                   | Verify student ID; check the student is active        |
 | Enrollment status not visible            | Roster not refreshed                                 | Refresh the students page                             |
 | Student device has an old version        | Version mismatch; student has not logged in          | Ask the student to log out and back in                |
-| Faculty expects a face match             | **Not implemented** in this build                    | Explain the gap; do not promise biometric matching    |
+| Faculty expects a face match             | Server-side matching is implemented; a low score is a real mismatch or stale enrollment | Re-enroll if needed; explain the pass/review/fail bands |
 | "No face detected" / "too many faces"    | Backend quality gate rejected the photo (detection/multiple faces) | Retake the named photo with one face centered and well lit |
 | "Image quality too low"                  | Backend quality gate (brightness/size/centering/sharpness/eyes) | Retake the named photo; improve lighting and hold still |
 | "Something went wrong. Please try again." (HTTP 500) | Unexpected server error; previously an `UnboundLocalError` in `FaceEnrollmentService.enroll_face` | Retry; if it persists, check server logs and the captured photo |

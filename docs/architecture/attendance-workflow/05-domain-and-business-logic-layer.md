@@ -3,7 +3,8 @@
 ## Liveness grading
 
 `_validate_liveness_evidence` (`attendance/service.py:166`): fixed
-blink → left → right challenge (D31).
+blink → left → right evidence contract (D31); the shipped UI adds center
+prompts between the turns.
 
 - `blink_detected && head_turn_left && head_turn_right` must all be true.
 - `ear_samples` non-empty; mean in `[EAR_MEAN_MIN=0.05, EAR_MEAN_MAX=0.5]`

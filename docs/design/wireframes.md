@@ -361,12 +361,12 @@ Four-step flow. Each step advances after verification.
 ### 2.2 QR Scanner — `/student/scan`
 
 > **Implementation status (2026-10-24):** the shipped scan is a single page
-> with stages `entry → id → qr → liveness` plus result overlays. The
+> with stages `entry → confirm → location → liveness` plus result overlays. The
 > `/student/scan/step/*` routes in this section are the original design and
 > were not implemented. The ID step is a prefilled confirmation, not a
 > student-ID QR scan ([ADR-083](../project/decision-log.md)); the only QR step
-> reads the session code. The professor UI currently displays the session code,
-> not a rendered QR.
+> reads the session code, and the professor live page renders a scannable
+> join-link QR (`/student/scan?code=…`) beside the session code.
 
 #### 2.2a Session Entry — `/student/scan` (entry stage)
 
@@ -395,8 +395,9 @@ Four-step flow. Each step advances after verification.
 > **Session QR payload** (D18): `{\"v\":1,\"code\":\"A7X-9K2M\",\"offering\":123,
 > \"radius\":30,\"pw\":5,\"lw\":10}` — **illustrative** values only. `radius` mirrors
 > the session's `classroom_radius_meters`; the system default is **50 m** (DB default),
-> configurable per offering/session. The API returns this payload, but the current
-> professor UI does not render it as a QR image.
+> configurable per offering/session. The session-open API returns this JSON payload;
+> the professor live page renders a separate join-link QR
+> (`{origin}/student/scan?code=…`) and the scan page extracts `code` from it.
 > No student-ID QR is used; the number is prefilled from the signed-in profile.
 
 #### 2.2b ID Confirmation — `/student/scan` (id stage)
@@ -424,15 +425,16 @@ Four-step flow. Each step advances after verification.
 │  field, and compares the number case-insensitively.              │
 │  Checks: enrollment for this course + duplicate-scan             │
 │                                                                 │
-│  ✅ Match → session-QR camera stage                              │
+│  ✅ Match → location check                                       │
 │  ❌ Mismatch / not enrolled / already scanned → error shown      │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-> After ID confirmation the shipped page opens a **session-QR camera** stage.
-> The professor screen shows the code only, so this is a known UI gap; the API
-> accepts a typed session code, and the QR step is session discovery, never
-> student identity.
+> After ID confirmation the shipped page opens the **Location Check** stage (or
+> goes straight to liveness when the session has no geofence). The professor
+> live page renders a join-link QR; the scan page accepts a typed code, a join
+> URL, or a scanned QR, and the QR step is session discovery, never student
+> identity.
 
 #### 2.2c Location Check — `/student/scan/step/3` (design route, not shipped)
 
@@ -468,7 +470,7 @@ Four-step flow. Each step advances after verification.
 > override coordinates (D17), those are used; otherwise offering defaults.
 > `Required radius: 30m` in the mock is an example professor setting — the system
 > default (`classroom_radius_meters`) is **50 m** (configurable when opening a session).
-> In the shipped UI, the client captures GPS after the liveness challenge and the
+> In the shipped UI, the client captures GPS before the liveness challenge and the
 > server repeats the geofence check on submit.
 
 #### 2.2d Face Liveness — `/student/scan/step/4` (design route, not shipped)
@@ -497,7 +499,7 @@ Four-step flow. Each step advances after verification.
 │                                                                 │
 │  ──── Submitting evidence… ────                                 │
 │  Server re-checks the liveness signals.                         │
-│  No face-embedding comparison is performed.                     │
+│  The server compares the live embedding.                        │
 │                                                                 │
 │  ✅ Evidence accepted → result overlay                          │
 │  ❌ Liveness check fails → rejection                            │
@@ -506,11 +508,12 @@ Four-step flow. Each step advances after verification.
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-> **Liveness sequence is fixed** (blink → turn left → turn right, D31).
-> MediaPipe Face Mesh runs WASM client-side, and the server re-checks the
-> submitted EAR/PnP signals. **Face matching is not implemented**: the client
-> sends a live face image for server-side embedding comparison, and the stored enrollment
-> embedding is a stub. There is no offline embedding comparison (D30 is design
+> **Liveness sequence is fixed** (blink → turn left → center → turn right →
+> center, D31); this early wireframe shows the original three-step design.
+> MediaPipe FaceLandmarker runs WASM client-side, and the server re-checks the
+> submitted EAR/PnP signals. **Face matching is implemented server-side**: the
+> server generates the live embedding from the submitted image and compares it
+> with the stored enrollment. There is no offline local compare (D30 is design
 > only). See [face-enrollment.md](../architecture/face-enrollment.md) §4.2.
 
 #### 2.2e Result — `/student/scan/step/5` (design route, not shipped)
@@ -681,7 +684,11 @@ Four-step flow. Each step advances after verification.
 > with professor, program/year badge, and status if past
 > (attended/excused/absent). Static/read-only — syncs from admin setup.
 
-### 2.9 Notifications — `/student/notifications`
+### 2.9 Notifications — `/student/notifications` (design-only)
+
+> **Not implemented:** there is no `/student/notifications` page. Shipped builds
+> surface the same notifications through the topbar `NotificationBell` in
+> `student/+layout.svelte`.
 
 ```
 ┌──────────┬──────────────────────────────────────────────────────┐
@@ -1120,7 +1127,11 @@ duration_minutes, scheduled_end_time)`.
 > Program/Year/Course/Section + granularity filters shared across tabs.
 > Export CSV/PDF of current filter set.
 
-### 3.8 Professor Export — `/professor/attendance/export`
+### 3.8 Professor Export — `/professor/attendance/export` (design-only)
+
+> **Not implemented:** there is no `/professor/attendance/export` page. Shipped
+> exports are CSV on `/professor/attendance` and CSV + print-to-PDF on
+> `/professor/reports`.
 
 ```
 ┌────────────┬────────────────────────────────────────────────────┐
@@ -1877,12 +1888,12 @@ Partial failure:
 | 7   | Dashboard                | `/student/dashboard`                        | Student   |
 | 8   | Scan — Session Entry     | `/student/scan`                             | Student   |
 | 9   | Scan — ID Confirmation   | `/student/scan`                             | Student   |
-| 10  | Scan — Session QR        | `/student/scan`                             | Student   |
+| 10  | Scan — Session QR (in entry) | `/student/scan`                             | Student   |
 | 11  | Scan — Liveness          | `/student/scan`                             | Student   |
 | 12  | Scan — Result            | `/student/scan`                             | Student   |
 | 13  | History                  | `/student/history`                          | Student   |
 | 14  | Schedule                 | `/student/schedule`                         | Student   |
-| 15  | Notifications            | `/student/notifications`                    | Student   |
+| 15  | Notifications (not shipped — topbar bell) | `/student/notifications`     | Student   |
 | 16  | Profile                  | `/student/profile`                          | Student   |
 | 17  | Settings                 | `/student/settings`                         | Student   |
 | 18  | Dashboard                | `/professor/dashboard`                      | Professor |
@@ -1893,7 +1904,7 @@ Partial failure:
 | 23  | Session History          | `/professor/sessions/history`               | Professor |
 | 24  | Courses                  | `/professor/courses`                        | Professor |
 | 25  | Reports                  | `/professor/reports`                        | Professor |
-| 26  | Export                   | `/professor/attendance/export`              | Professor |
+| 26  | Export (not shipped — use attendance/reports) | `/professor/attendance/export`   | Professor |
 | 27  | Profile                  | `/professor/profile`                        | Professor |
 | 28  | Settings                 | `/professor/settings`                       | Professor |
 | 29  | Dashboard                | `/admin/dashboard`                          | Admin     |
@@ -1922,7 +1933,7 @@ Partial failure:
 
 - **All screens** are mobile-responsive: sidebar collapses to bottom tab bar on small screens
 - **Permission prompts** (camera + GPS) appear before first scanner use (incorporated into 2.2a)
-- **Face liveness** is a fixed 3-step challenge (blink → turn left → turn right) in 2.2d; MediaPipe FaceLandmarker WASM client-side, EAR + PnP server-side (D31)
+- **Face liveness** is a fixed six-prompt sequence (blink → turn left → center → turn right → center) in the shipped UI; the evidence contract carries the three core signals (blink, left, right). MediaPipe FaceLandmarker runs WASM client-side; EAR + PnP are graded server-side (D31).
 - **Offline banner** appears on all authenticated screens when connection is lost; shows "N awaiting verification (face)" when offline scans include face evidence (D16/D30)
 - **Prof/Admin profile & settings** are read-only (D32); student profile also read-only (D32)
 - **CRUD screens** (students, professors) follow the same create/edit/list pattern
@@ -1942,11 +1953,7 @@ Partial failure:
 - **Admin provisioning**: no public admin registration — the first admin is seeded at deployment as **Super Admin**; additional admins are managed on the Admin Users screen (4.13, Super Admin only)
 - **Academic structure updates**: admin-managed through Program Management (4.5) — add/rename year levels, adjust term structures, move courses. All changes audited (D38)
 - **Excuse workflow**: three initiation paths (D21) — prof quick-excuse, prof-initiated with evidence, student-initiated request; bulk Excuse All Absent per session (D23)
-<<<<<<< HEAD
-- **Scan flow**: strictly sequential single-page flow (D27 as amended by ADR-083) - session code → student-ID confirmation → session-QR camera → liveness → GPS → result overlay. No student-ID QR is scanned, and the professor UI does not render the session QR yet.
-=======
-- **Scan flow**: strictly sequential 5-step flow (D27) — session code/QR → student-ID QR → GPS geofence → face liveness (fixed blink-left-right) → result overlay; requires prior face enrollment (NULL `face_embedding` → `403 face_not_enrolled`)
->>>>>>> b620ab2 (feat(scan): require face enrollment before attendance submission)
+- **Scan flow**: strictly sequential single-page flow (D27 as amended by ADR-083) — session code/QR → student-ID confirmation → GPS location check → face liveness → result overlay. No student-ID QR is scanned, and the professor live page renders a join-link QR (`/student/scan?code=…`).
 - **Embedded conventions**: locked fields (§9), window math blocks, dual timers, full status legend, cohort badges, filter rails, lettered sub-screens (2.2a, 4.5b, etc.)
 - **Admin face enrollment** (4.14): modal on the Student Management page for enrolling student faces (D28); uploads 3 photos (front/left/right) and records enrollment. Real embedding generation is implemented (MobileFaceNet ONNX); encryption at rest is not implemented in this build.
 - **Session History breakdown** (3.5): Present/Late/Absent counts per session for quick overview
