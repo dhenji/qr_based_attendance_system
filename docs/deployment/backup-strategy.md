@@ -16,6 +16,13 @@ Key properties:
 - All backups logged in `backup_log` table.
 - Encryption key managed via environment variable with key-version tracking.
 
+> **Known defect (code):** the encryption stage runs
+> `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects with
+> `AEAD ciphers not supported` (`enc` does not implement AEAD modes). On such a
+> toolchain every backup run ends `failed` with the OpenSSL stderr on the log
+> row. The documentation above describes the cipher the code actually invokes;
+> the fix belongs in `backend/src/features/system/service.py`, not here.
+
 ---
 
 ## 2. Scope
@@ -36,9 +43,10 @@ Key properties:
 | session           | `sessions`                                                  |
 | attendance        | `attendance_records`                                        |
 | excuse            | `excuse_requests`                                           |
-| analytics         | `student_risk_scores`                                       |
+| analytics         | `student_risk_scores`, `student_risk_scores_staging`        |
 | sync              | `sync_queue`                                                |
-| system            | `backup_log`                                                |
+| system            | `backup_log`, `app_settings`, `audit_logs`, `mfa_backup_codes`, `attendance_attempt_counters` |
+| course            | `offering_components`                                       |
 
 ### 2.2 Optional Exclusion
 
@@ -73,11 +81,14 @@ Trigger (scheduled or manual)
 │ Step 1: Dump & Compress                               │
 │                                                       │
 │   pg_dump -Fc --no-owner --no-privileges             │
-│     -d $DATABASE_URL                                 │
+│     -d $LIBPQ_DATABASE_URL                           │
 │     [--exclude-table-data=otp_codes]  (if opt-in)    │
-│     | gzip > /tmp/backup_${TIMESTAMP}.sql.gz         │
+│     > backup.dump                                    │
+│   gzip -6 -c < backup.dump > backup.dump.gz          │
 │                                                       │
-│   Output: backup_20260825_020000.sql.gz              │
+│   The service converts the SQLAlchemy URL itself      │
+│   (libpq_url(): strips +asyncpg) before calling       │
+│   pg_dump; there is no shell step to do it.           │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -85,21 +96,25 @@ Trigger (scheduled or manual)
 │ Step 2: Encrypt                                      │
 │                                                       │
 │   openssl enc -aes-256-gcm -salt -pbkdf2            │
-│     -in  /tmp/backup_${TIMESTAMP}.sql.gz             │
-│     -out /tmp/backup_${TIMESTAMP}.sql.gz.enc         │
+│     -in  backup.dump.gz                              │
+│     -out backup_20260825_020000.sql.gz.enc           │
 │     -pass env:BACKUP_ENCRYPTION_KEY                  │
 │                                                       │
-│   Output: backup_20260825_020000.sql.gz.enc          │
+│   Stages run as separate subprocesses over files in  │
+│   one per-run temp dir — no stage pipes into the     │
+│   next, so a large dump is never buffered in memory. │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
 ┌──────────────────────────────────────────────────────┐
 │ Step 3: Compute Integrity Hash                       │
 │                                                       │
-│   sha256sum /tmp/backup_${TIMESTAMP}.sql.gz.enc      │
-│     > /tmp/backup_${TIMESTAMP}.sha256                │
+│   sha256sum backup_20260825_020000.sql.gz.enc        │
 │                                                       │
-│   Sidecar file: backup_20260825_020000.sha256        │
+│   The digest is stored on backup_log.sha256 and       │
+│   written to a local sidecar whose name is the blob   │
+│   name plus .sha256:                                  │
+│     backup_20260825_020000.sql.gz.enc.sha256         │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -107,16 +122,15 @@ Trigger (scheduled or manual)
 │ Step 4: Upload                                       │
 │                                                       │
 │   IF BACKUP_STORAGE_TYPE = 'local':                  │
-│     cp .enc + .sha256 → $BACKUP_LOCAL_DIR/           │
+│     copy .enc + .sha256 sidecar → $BACKUP_LOCAL_DIR/ │
+│     (blob mode 0600)                                 │
 │                                                       │
 │   IF BACKUP_STORAGE_TYPE = 's3':                     │
-│     aws s3 cp .enc s3://$BACKUP_S3_BUCKET/           │
-│       $BACKUP_S3_PREFIX/${TIMESTAMP}/                │
-│     aws s3 cp .sha256 s3://... (same prefix)         │
-│                                                       │
-│   Object key: ${BACKUP_S3_PREFIX}${TIMESTAMP}/       │
-│     backup.sql.gz.enc                                │
-│     backup.sha256                                    │
+│     put one object, flat under the prefix:           │
+│       s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/      │
+│         backup_20260825_020000.sql.gz.enc            │
+│     No sidecar is uploaded; the digest lives in      │
+│     the backup_log row.                              │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -151,7 +165,7 @@ Trigger (scheduled or manual)
 │     4. NEVER delete if total remaining < 2           │
 │                                                       │
 │   Local: rm files                                    │
-│   S3: aws s3 rm (with --recursive for prefix)        │
+│   S3: delete each blob key (keys are flat)           │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -220,15 +234,17 @@ CREATE TABLE backup_log (
 ```
 1. DOWNLOAD backup from storage
    Local: copy from $BACKUP_LOCAL_DIR/
-   S3: aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/${TIMESTAMP}/backup.sql.gz.enc .
+   S3: aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/backup_20260825_020000.sql.gz.enc .
 
 2. VERIFY integrity (optional but recommended)
-   sha256sum -c backup.sha256
-   Expected: backup.sql.gz.enc: OK
+   Local: sha256sum -c backup_20260825_020000.sql.gz.enc.sha256
+     Expected: backup_20260825_020000.sql.gz.enc: OK
+   S3: the sidecar is not uploaded — compare `sha256sum` output with the
+     `sha256` column of the matching backup_log row.
 
 3. DECRYPT
    openssl enc -aes-256-gcm -d -salt -pbkdf2 \
-     -in  backup.sql.gz.enc \
+     -in  backup_20260825_020000.sql.gz.enc \
      -out backup.sql.gz \
      -pass env:BACKUP_ENCRYPTION_KEY
 
@@ -236,11 +252,18 @@ CREATE TABLE backup_log (
    gunzip backup.sql.gz
    Output: backup.sql
 
+   The dump inside is pg_dump custom format (-Fc) despite the .sql suffix;
+   restore it with pg_restore, not psql.
+
 5. RESTORE (staging-first rule)
-   pg_restore -d $DATABASE_URL \
+   pg_restore -d $LIBPQ_DATABASE_URL \
      --no-owner --no-privileges \
      --clean --if-exists \
      backup.sql
+
+   $LIBPQ_DATABASE_URL is the SQLAlchemy URL with `+asyncpg` stripped
+   (`postgresql+asyncpg://…` → `postgresql://…`); pg_restore rejects the
+   driver suffix just like pg_dump does.
 
    WARNING: --clean drops objects before recreating. For production:
      - Restore to a STAGING database first
@@ -311,7 +334,7 @@ Body: {
 | Key in env     | Key is loaded from environment variable, never hardcoded. In prod, use a secrets manager (Vault, AWS Secrets Manager, etc.).                       |
 | Transport      | S3 transfers use HTTPS. Local files stay on encrypted volumes.                                                                                     |
 | Access control | Backup files should have `600` permissions (owner-only). S3 bucket policy restricts to admin IAM roles.                                            |
-| Integrity      | SHA-256 sidecar file verifies the encrypted blob hasn't been tampered with. Check on download before decrypt.                                      |
+| Integrity      | SHA-256 digest (local sidecar `….sql.gz.enc.sha256`, or `backup_log.sha256` for S3) verifies the encrypted blob hasn't been tampered with. Check on download before decrypt. |
 
 ---
 
@@ -331,10 +354,10 @@ Body: {
 
 | Topic                 | Document                                         |
 | --------------------- | ------------------------------------------------ |
-| Database schema       | [migration-strategy.md](migration-strategy.md)   |
-| Security model        | [security-model.md](security-model.md)           |
-| Wireframes: backup UI | `docs/design/wireframes.md` (section 4.10)       |
-| API: backup endpoints | [api-contracts.md](api-contracts.md)             |
+| Database schema       | [database-er.md](../design/database-er.md)       |
+| Security model        | [security-model.md](../architecture/security-model.md) |
+| Wireframes: backup UI | [wireframes.md](../design/wireframes.md) (section 4.10) |
+| API: backup endpoints | [api-contracts.md](../architecture/api-contracts.md) |
 | Environment variables | `backend/.env.example`                           |
 | Deployment workflow   | [deployment-workflow.md](deployment-workflow.md) |
-| Operations runbooks   | `docs/operations/runbooks.md`                    |
+| Operations runbooks   | [runbooks.md](../operations/runbooks.md)         |

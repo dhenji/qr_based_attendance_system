@@ -29,7 +29,7 @@
 
 | Variable                         | Required | Value / Source             | Notes                                                         |
 | -------------------------------- | -------- | -------------------------- | ------------------------------------------------------------- |
-| `DATABASE_URL`                   | Yes      | Supabase connection string | `postgresql://postgres:PASS@db.REF.supabase.co:5432/postgres` |
+| `DATABASE_URL`                   | Yes      | Supabase connection string | `postgresql+asyncpg://postgres:PASS@db.REF.supabase.co:5432/postgres` — the app and Alembic both require the async driver. `psql`/`pg_dump` take the same URL with `+asyncpg` stripped (see §4) |
 | `DEBUG`                          | Yes      | `false`                    | Enables JWT_SECRET validation; `false` disables `/docs`, `/redoc`, and `/openapi.json` |
 | `JWT_SECRET`                     | Yes      | `openssl rand -base64 32`  | Required when DEBUG=false                                     |
 | `JWT_ALGORITHM`                  | Yes      | `HS256`                    | Default                                                       |
@@ -174,8 +174,8 @@ curl -s -o /dev/null -w '%{http_code}\n' https://attendance-system-api.fly.dev/d
 
 Turnstile is **key-gated** (ADR-053): while `TURNSTILE_SECRET_KEY` is empty the
 server-side check is a pass-through no-op, so the captcha is turned on and off
-purely via env. When enabled it gates `POST /auth/login` and
-`POST /auth/forgot-password` (step 1) — registration/claim is **not** gated.
+purely via env. When enabled it gates `POST /api/auth/login` and
+`POST /api/auth/forgot-password` (step 1) — registration/claim is **not** gated.
 When disabled, rate limiting and account lockout (D25) are the bot protection.
 
 | Variable                    | Where    | Value                      |
@@ -234,7 +234,7 @@ widget disappears. Rate limiting and account lockout (D25) remain in force.
 | Item                  | Check                                                                                              |
 | --------------------- | -------------------------------------------------------------------------------------------------- |
 | `TRUSTED_PROXY_CIDRS` | Set to the ingress/LB CIDRs when behind a proxy; empty otherwise                                   |
-| Rate-limit keying     | IP-keyed buckets (`/auth/login*`, scan, risk-refresh) resolve per client, not per proxy            |
+| Rate-limit keying     | IP-keyed buckets (`/api/auth/login*`, scan, risk-refresh) resolve per client, not per proxy            |
 
 All rate limits and Turnstile `remoteip` resolve through `client_ip()`: the direct
 peer by default, or the leftmost `X-Forwarded-For` entry **only** when the peer
@@ -271,14 +271,17 @@ curl -H "Authorization: Bearer invalid_token" \
 ### Schema Verification
 
 ```bash
-# Connect to production DB and verify all tables exist
-psql "$DATABASE_URL" -c "\dt"
+# Connect to production DB and verify all tables exist.
+# psql needs the libpq form, so strip the async driver suffix once:
+PGURL="${DATABASE_URL/postgresql+asyncpg/postgresql}"
+psql "$PGURL" -c "\dt"
 
-# Expected tables:
-# users, otp_codes, students, professors, courses, course_offerings,
-# programs, year_levels, course_professors, enrollments, sessions,
-# attendance_records, excuse_requests, student_risk_scores,
-# backup_log, sync_queue
+# Expected tables (22):
+# users, otp_codes, programs, year_levels, courses, course_offerings,
+# offering_components, course_professors, students, professors, enrollments,
+# sessions, attendance_records, attendance_attempt_counters, excuse_requests,
+# student_risk_scores, student_risk_scores_staging, sync_queue, backup_log,
+# app_settings, audit_logs, mfa_backup_codes
 ```
 
 ### Migration Status
@@ -356,11 +359,11 @@ curl -X POST http://localhost:8000/api/admin/face-enrollment/1 \
 
 ```bash
 # Trigger a backup via API
-curl -X POST http://localhost:8000/admin/backups \
+curl -X POST http://localhost:8000/api/admin/backups \
     -H "Authorization: Bearer $ADMIN_TOKEN"
 
 # Verify in backup_log
-psql "$DATABASE_URL" -c \
+psql "$PGURL" -c \
     "SELECT * FROM backup_log ORDER BY id DESC LIMIT 3;"
 ```
 
@@ -374,16 +377,17 @@ psql "$DATABASE_URL" -c \
 | Encryption key rotation | Documented procedure in runbook 6                       |
 | `pg_dump` present       | The image needs `postgresql-client`, or the nightly backup fails with `backup_failed` |
 
-> **Open defect:** the sample production `Dockerfile` in
-> `deployment-workflow.md` installs no system packages, so it has neither
-> `postgresql-client` nor `openssl`. On that image the nightly backup cannot
-> succeed. Fix belongs with the image, not with the scheduler.
+> **Note:** the sample production `Dockerfile` in `deployment-workflow.md`
+> installs `postgresql-client` and `openssl`, so the nightly backup has its
+> tools. The pipeline itself still fails on OpenSSL 3.x because the code asks
+> `openssl enc` for an AEAD cipher — see the known-defect note in
+> [backup-strategy.md](backup-strategy.md).
 
 ### Verification
 
 ```bash
 # Check backup_log for recent completed backup
-psql "$DATABASE_URL" -c \
+psql "$PGURL" -c \
     "SELECT filename, status, size_bytes, started_at, finished_at
      FROM backup_log WHERE kind='full' AND status='completed'
      ORDER BY finished_at DESC LIMIT 1;"
@@ -486,35 +490,36 @@ curl -sf https://attendance-system.vercel.app/ | head -20
 
 ```sql
 -- Connect to production DB
-psql "$DATABASE_URL"
+psql "$PGURL"
 
--- Create admin user (password should be Argon2id-hashed)
+-- Create the first Super Admin (password should be Argon2id-hashed).
+-- The first account is `super_admin`, matching README §9 and the claim flow.
 INSERT INTO users (role, email, password_hash, is_active)
 VALUES (
-    'admin',
+    'super_admin',
     'admin@yourdomain.com',
     '$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>',  -- generate with argon2
     true
 );
 
--- Or use the claim registration flow if implemented:
--- 1. Insert user with email only
--- 2. Trigger OTP
--- 3. Complete claim flow via API
+-- Or use the claim registration flow:
+-- 1. Create the roster/admin account without a password
+-- 2. Trigger the CLAIM OTP
+-- 3. Complete the claim flow via API
 ```
 
 ### Verification
 
 ```bash
-# Login as admin
-curl -X POST http://localhost:8000/auth/login \
+# Login as super admin
+curl -X POST http://localhost:8000/api/auth/login \
     -H "Content-Type: application/json" \
     -d '{"email":"admin@yourdomain.com","password":"your_password"}'
 # Should return JWT tokens
 
 # Access admin endpoint
 curl -H "Authorization: Bearer $ADMIN_TOKEN" \
-    http://localhost:8000/admin/students
+    http://localhost:8000/api/admin/students
 # Should return student list (empty initially)
 ```
 
@@ -530,16 +535,16 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 | 2   | API docs gated | `curl -s -o /dev/null -w '%{http_code}' https://attendance-system-api.fly.dev/docs` | `404` with `DEBUG=false` |
 | 3   | Frontend loads | Open `https://attendance-system.vercel.app`  | Page renders                    |
 | 4   | CORS           | Browser console on frontend         | No CORS errors                  |
-| 5   | Admin login    | POST `/auth/login` with admin creds | JWT returned                    |
-| 6   | Student list   | GET `/admin/students`               | 200 OK                          |
-| 7   | Create student | POST `/admin/students`              | 201 Created                     |
-| 8   | Create course template | POST `/admin/courses`       | 201 Created                     |
-| 9   | Create offering       | POST `/admin/offerings`     | 201 Created                     |
-| 10  | Open session          | POST `/professor/sessions`  | 201 + session code              |
-| 11  | Student scan          | POST `/student/attendance/scan` | 200 + status                |
-| 12  | Backup trigger        | POST `/admin/backups`       | 202 Accepted                    |
+| 5   | Admin login    | POST `/api/auth/login` with admin creds | JWT returned                    |
+| 6   | Student list   | GET `/api/admin/students`           | 200 OK                          |
+| 7   | Create student | POST `/api/admin/students`          | 201 Created                     |
+| 8   | Create course template | POST `/api/admin/courses`   | 201 Created                     |
+| 9   | Create offering       | POST `/api/admin/offerings` | 201 Created                     |
+| 10  | Open session          | POST `/api/professor/sessions` | 201 + session code              |
+| 11  | Student scan          | POST `/api/student/attendance/scan` | 200 + status                |
+| 12  | Backup trigger        | POST `/api/admin/backups`   | 202 Accepted                    |
 | 13  | Backup log            | Query `backup_log`          | New entry with `status=completed` |
-| 14  | Flood gate live       | 21 rapid `POST /auth/login/verify` | Twenty `400`s, then `429` |
+| 14  | Flood gate live       | 21 rapid `POST /api/auth/login/verify` | Twenty `400`s, then `429` |
 | 15  | Proxy header ignored  | Same burst with forged `X-Forwarded-For` from an untrusted network | Same `429` at the same count |
 | 16  | Security headers | `curl -sI https://attendance-system.vercel.app/` | CSP + `X-Frame-Options: DENY` + HSTS present |
 
@@ -548,7 +553,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 # dependency budget is still consumed, so the 21st request trips the gate):
 for i in $(seq 1 21); do
   curl -s -o /dev/null -w "%{http_code} " -X POST \
-    https://attendance-system-api.fly.dev/auth/login/verify \
+    https://attendance-system-api.fly.dev/api/auth/login/verify \
     -H "Content-Type: application/json" \
     -d '{"otp_token":"x","code":"000000"}'
 done; echo
@@ -557,7 +562,7 @@ done; echo
 # 15 — a forged header from outside the trusted CIDRs must not dodge it:
 for i in $(seq 1 21); do
   curl -s -o /dev/null -w "%{http_code} " -X POST \
-    https://attendance-system-api.fly.dev/auth/login/verify \
+    https://attendance-system-api.fly.dev/api/auth/login/verify \
     -H "Content-Type: application/json" \
     -H "X-Forwarded-For: 1.2.3.4" \
     -d '{"otp_token":"x","code":"000000"}'

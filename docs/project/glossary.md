@@ -12,11 +12,11 @@ A single class meeting instance opened by a professor. Carries a unique HMAC-der
 
 ### Session Code (HMAC)
 
-A 6–8 character code derived from an HMAC of the session ID + secret, used by students to join a session. Verified via `POST /student/sessions/verify-code`; the current professor UI displays this code rather than a QR image.
+A 6–8 character code derived from an HMAC of the session ID + secret, used by students to join a session. Verified via `POST /student/sessions/verify-code`; the professor live page displays the code and a scannable join-link QR beside it.
 
 ### Session QR
 
-A versioned JSON payload returned by the session-open API: `{"v":1,"code":"A7X-9K2M","offering":123,"radius":30,"pw":5,"lw":10}`. The payload is **not signed**, and the current professor UI does not render it as a QR image; the scan page posts raw decoded text as the session code. Version `v` enables future migration.
+The QR the professor live page renders encodes a student join URL — `{origin}/student/scan?code=…` — so scanning it, pasting it, or opening the link verifies the session. Separately, the session-open API returns a versioned JSON payload `{"v":1,"code":"A7X-9K2M","offering":123,"radius":30,"pw":5,"lw":10}`; it is **not signed**, and the client never parses it — the scan page extracts `code` from the URL (or from any pasted text carrying `?code=`). Version `v` enables future migration.
 
 ### Enrollment (Course-Taking)
 
@@ -72,11 +72,11 @@ The offering's scheduled class end time (`course_offerings.schedule_end_time`) c
 
 ### Geofence
 
-Circular GPS boundary centered on classroom coordinates (offering default from `course_offerings` or session override) with `classroom_radius_meters`. Validation uses Haversine distance. The shipped client captures GPS after the liveness challenge, and the server re-checks it on submit.
+Circular GPS boundary centered on classroom coordinates (offering default from `course_offerings` or session override) with `classroom_radius_meters`. Validation uses Haversine distance. The shipped client captures GPS before the liveness challenge, and the server re-checks it on submit.
 
 ### Liveness
 
-Anti-spoofing challenge requiring the student to perform a fixed sequence: **blink → turn left → turn right**. Implemented via MediaPipe FaceLandmarker WASM client-side; EAR (Eye Aspect Ratio) + PnP (Perspective-n-Point) head pose graded server-side.
+Anti-spoofing challenge requiring the student to perform a fixed sequence: **blink → turn left → center → turn right → center**. The evidence contract carries the three core signals (blink, left, right); the center prompts are client-side guidance. Implemented via MediaPipe FaceLandmarker WASM client-side; EAR (Eye Aspect Ratio) + PnP (Perspective-n-Point) head pose graded server-side.
 
 ### EAR (Eye Aspect Ratio)
 

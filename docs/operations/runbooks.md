@@ -24,14 +24,14 @@
    # Local
    ls -lh ./backups/
 
-   # S3 (objects stored as $BACKUP_S3_PREFIX/<timestamp>/backup.sql.gz.enc)
-   aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/ --recursive
+   # S3 (flat keys: $BACKUP_S3_PREFIX/backup_YYYYmmdd_HHMMSS.sql.gz.enc)
+   aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/
    ```
 
 2. **Download the backup file** (if S3):
 
    ```bash
-   aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/<timestamp>/backup.sql.gz.enc ./restore/
+   aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/backup_<timestamp>.sql.gz.enc ./restore/
    ```
 
 3. **Decrypt the backup:**
@@ -43,10 +43,15 @@
        -pass env:BACKUP_ENCRYPTION_KEY
    ```
 
-4. **Verify integrity** (if sha256 sidecar exists):
+   > Known code defect: OpenSSL 3.x rejects `enc -aes-256-gcm`
+   > (`AEAD ciphers not supported`), so a backup produced on that toolchain
+   > never gets this far. See `docs/deployment/backup-strategy.md`.
+
+4. **Verify integrity** (local backend only — the sidecar is the blob name
+   plus `.sha256`, and S3 stores the digest in `backup_log.sha256` instead):
 
    ```bash
-   sha256sum -c ./restore/backup_<timestamp>.sha256
+   sha256sum -c ./restore/backup_<timestamp>.sql.gz.enc.sha256
    ```
 
 5. **Decompress:**
@@ -55,7 +60,8 @@
    gunzip ./restore/backup_<timestamp>.sql.gz
    ```
 
-6. **Restore to Postgres:**
+6. **Restore to Postgres** (the payload is `pg_dump -Fc` custom format despite
+   the `.sql` name, so use `pg_restore`, not `psql`):
 
    ```bash
    pg_restore --verbose --clean --no-acl --no-owner \
@@ -171,12 +177,19 @@
    WHERE email = 'user@example.com';
    ```
 
-3. **Or unlock via admin API** (when implemented):
+3. **Or use the admin API** (audited, reason required — 3–500 chars):
 
    ```bash
-   curl -X PATCH http://localhost:8000/admin/users/{user_id}/unlock \
-       -H "Authorization: Bearer $ADMIN_TOKEN"
+   curl -X POST http://localhost:8000/api/admin/users/{user_id}/lockout/release \
+       -H "Authorization: Bearer $ADMIN_TOKEN" \
+       -H "Content-Type: application/json" \
+       -d '{"reason": "Verified user identity by phone"}'
    ```
+
+   Related routes: `POST …/lockout/reset-counter` (escalation level,
+   same body), `POST …/lockout/override` (temporary bypass, adds
+   `duration_minutes`), `POST …/lockout/override/revoke` (same body as
+   release). `GET …/lockout` returns the status card.
 
 4. **Notify the user** that their account has been unlocked.
 
@@ -244,7 +257,12 @@
 
 ## Runbook 5: Clear Stuck Sync Queue
 
-**Purpose:** Resolve items stuck in `pending` or `processing` state in the `sync_queue` table.
+**Purpose:** Resolve items stuck in `pending` state in the `sync_queue` table. The
+queue is reconciled by `POST /api/admin/system/sync/flush`: it reads every
+`pending` row, marks it `done` when the named `attendance_records` row matches,
+and otherwise marks it `failed` with `retry_count` incremented. Nothing in the
+codebase ever writes `processing`, and `failed` rows are terminal — no worker
+retries them — so the states worth inspecting are `pending` and `failed`.
 
 ### Preconditions
 
@@ -260,59 +278,59 @@
    SELECT id, status, retry_count, created_at, updated_at,
           record_data->>'student_id' as student_id
    FROM sync_queue
-   WHERE status IN ('pending', 'processing')
+   WHERE status = 'pending'
    ORDER BY created_at ASC;
    ```
 
-2. **Check for truly stuck items** (processing for > 5 minutes):
+2. **Check the age of the oldest pending rows** (a healthy flush drains them
+   immediately; anything older than a few minutes means the flush has not run):
 
    ```sql
    SELECT id, status, retry_count, created_at, updated_at
    FROM sync_queue
-   WHERE status = 'processing'
+   WHERE status = 'pending'
      AND updated_at < NOW() - INTERVAL '5 minutes';
    ```
 
-3. **Reset stuck items to pending** (for retry):
+3. **Retry them through the application** (this is the supported path — it
+   re-checks each row against `attendance_records` and writes the audit entry):
 
-   ```sql
-   UPDATE sync_queue
-   SET status = 'pending', retry_count = 0
-   WHERE status = 'processing'
-     AND updated_at < NOW() - INTERVAL '5 minutes';
+   ```bash
+   curl -X POST http://localhost:8000/api/admin/system/sync/flush \
+       -H "Authorization: Bearer $ADMIN_TOKEN"
    ```
 
-4. **Delete permanently failed items** (exceeded max retries):
+4. **Inspect failed rows** (terminal failures — the scan they describe could
+   not be reconciled, e.g. the attendance row was reviewed or removed):
 
    ```sql
-   -- Check first
    SELECT id, retry_count, record_data
    FROM sync_queue
-   WHERE status = 'failed' AND retry_count >= 5;
-
-   -- Delete if appropriate
-   DELETE FROM sync_queue
-   WHERE status = 'failed' AND retry_count >= 5;
+   WHERE status = 'failed'
+   ORDER BY updated_at DESC;
    ```
 
-5. **If the entire queue is stuck** (server was down):
+   Deleting a failed row only silences the client's pending count; investigate
+   the referenced `attendance_records` id first.
+
+5. **If the entire queue is stuck** (the flush endpoint is returning
+   `maintenance_busy`), wait for the other exclusive job (backup / risk batch)
+   to finish and retry the flush. A manual `UPDATE` is a last resort:
 
    ```sql
-   -- Force-reset all pending/processing
    UPDATE sync_queue
    SET status = 'pending', retry_count = 0
-   WHERE status IN ('pending', 'processing');
+   WHERE status = 'failed';
    ```
 
-6. **Trigger a manual sync processing cycle** (if background worker is running):
-   - Restart the sync worker, or
-   - Call the sync processing endpoint if available
+6. **Trigger a manual sync processing cycle:** `POST /api/admin/system/sync/flush`
+   is the only supported trigger (there is no background sync worker).
 
 ### Verification
 
-- [ ] No items stuck in `processing` for > 5 minutes
-- [ ] Sync worker processes items successfully (check logs)
-- [ ] Attendance records created from synced scans appear in `attendance_records`
+- [ ] No `pending` rows older than the flush interval
+- [ ] The flush run succeeds (`POST /api/admin/system/sync/flush` returns without error)
+- [ ] Rows the run could not reconcile are `failed` with a bumped `retry_count`
 - [ ] Student devices show updated sync status (pending count decreases)
 
 ---
@@ -349,7 +367,7 @@
 
    ```bash
    # Trigger a backup via API or manually
-   curl -X POST http://localhost:8000/admin/backups \
+   curl -X POST http://localhost:8000/api/admin/backups \
        -H "Authorization: Bearer $ADMIN_TOKEN"
    ```
 

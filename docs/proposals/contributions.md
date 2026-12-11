@@ -1,9 +1,9 @@
 # CS Contributions
 
-> **Implementation status (2026-10-24):** the offline liveness protocol is
+> **Implementation status (2026-12-11):** the offline liveness protocol is
 > partially implemented (IndexedDB queue + deferred server re-validation).
-> Nonce anti-replay, HMAC-signed evidence bundles, and face-embedding
-> comparison are **not implemented**; see ADR-068.
+> Nonce anti-replay and HMAC-signed evidence bundles are **not implemented**;
+> server-side face-embedding comparison **is** implemented. See ADR-068 and C7.
 
 This document states the project's contributions to computer science honestly. The framing is **systems and security-protocol engineering plus empirical evaluation** — not novel machine learning. The system uses zero trained models for anti-spoofing; liveness grading is built on open landmark tracking (MediaPipe Face Mesh) and geometric/statistical heuristics, chosen deliberately for offline capability, transparency, and auditability.
 
@@ -147,7 +147,7 @@ The dashboard layers (descriptive: what happened, diagnostic: why, predictive: w
 
 ### What ships
 
-- **Enrollment**: `POST /admin/face-enrollment/{student_id}` takes the three photos — front, left, right (D43) — and gates each on non-empty content, a size cap and an `image/*` content type. The enrollment is audited, the server-side cache is invalidated, and `face_embedding_version` is bumped so stale device copies cannot match.
+- **Enrollment**: `POST /admin/face-enrollment/{student_id}` takes the three photos — front, left, right (D43) — and gates each on non-empty content and a size cap, then decodes the bytes and runs the six quality gates. The enrollment is audited, the server-side cache is invalidated, and `face_embedding_version` is bumped so stale device copies cannot match.
 - **Storage shape**: `students.face_embedding` (BYTEA) holds a serialized 512-d MobileFaceNet embedding (`shared/face_embeddings.serialize_embedding`), generated from the three photos. The legacy 128-d JSON shape is superseded.
 - **Enrollment has a UI**: the admin student page carries an enrollment modal — "Enroll face / Re-enroll face", three images (front, left, right) and an upload to `POST /admin/face-enrollment/{student_id}` (`routes/admin/students/+page.svelte`). Capture can be done by selecting three files from disk **or** via an in-browser live camera flow that guides the operator through the three angles and auto-captures aligned frames (`features/admin/enrollment/FaceEnrollmentCamera.svelte`). The client now runs brightness, sharpness, and eyes-open checks in addition to alignment; the backend re-validates every upload.- **Distribution is pull-on-login** (D29): `GET /student/me/face-embedding?current_version=N` returns the blob when the client's copy is stale, 204 when it is current, and 404 `face_embedding_not_found` when there is no enrollment. The client caches it in IndexedDB, encrypted with an AES-GCM key generated on the device and stored as a non-extractable `CryptoKey` — the ciphertext alone is not enough to decrypt it. No push or WebSocket infrastructure.
 - **Revocation**: archiving a student clears the blob and bumps the version (`StudentService.archive`), so an archived identity cannot stay matchable; re-enrollment supersedes the old vectors; and admins can now revoke an enrollment directly via `DELETE /admin/face-enrollment/{student_id}`, which clears the blob, nulls `face_enrolled_at`, and bumps the version. The version bump tells every device to drop its copy.
@@ -156,8 +156,10 @@ The dashboard layers (descriptive: what happened, diagnostic: why, predictive: w
 
 This is where the contribution is currently weakest.
 
-- **Embedding generation now ships.** The stored blob is produced by `shared/face_embedding_generator.generate_embedding_from_images` (MobileFaceNet ONNX, with a landmark-based fallback). `FaceEnrollmentService` runs six biometric quality gates before generation.- **No encryption at rest on the server.** The blob is stored as plain JSON bytes. Only the *device* copy is encrypted.
-- **Similarity comparison now ships.** `submit_scan` generates a live embedding and compares it via `cosine_similarity` against the stored reference; the resulting score drives the pass/review/fail bands. `face_match_score` is no longer client-asserted.- **No offline local compare** — explicitly deferred in the client, for the same reason.
+- **Embedding generation now ships.** The stored blob is produced by `shared/face_embedding_generator.generate_embedding_from_images` (MobileFaceNet ONNX, with a landmark-based fallback). `FaceEnrollmentService` runs six biometric quality gates before generation.
+- **No encryption at rest on the server.** The blob is stored as plain JSON bytes. Only the *device* copy is encrypted.
+- **Similarity comparison now ships.** `submit_scan` generates a live embedding and compares it via `cosine_similarity` against the stored reference; the resulting score drives the pass/review/fail bands. `face_match_score` is no longer client-asserted.
+- **No offline local compare** — explicitly deferred in the client, for the same reason.
 - **The quality gates are now implemented on both sides**: `shared/face_quality.py` runs brightness, face-size, single-face, centering, sharpness, and eyes-open checks on the server; the client mirrors them for usability. The contract codes `no_face_detected`, `multiple_faces`, and `quality_too_low` are now raised.
 
 ---
@@ -193,7 +195,7 @@ These are standard engineering with off-the-shelf components; presenting them as
 - **Identical-twin separation** — a live twin passes face-liveness by definition; only cross-modal fusion mitigates (open research problem, acknowledged per D31).
 - **No novel ML claim** — anti-spoofing is protocol- and heuristic-based; no trained presentation-attack detection model is introduced. At-risk prediction is heuristic thresholds today; ML is a planned upgrade.
 - **The liveness layers are unmeasured** — the attack corpus and the APCER/BPCER metrics (C3) do not exist, so no claim about a rejection rate can be made. The protocol claims are design claims, and the depth of the server-side grade is known to be shallower than intended (C2).
-- **The face-match step is currently inert** — no embedding is generated and no similarity is computed (C7), so the liveness transcript is the only biometric check actually in force.
+- **The face-match step is server-side but not provenance-proof** — the live embedding is generated from a client-captured image, so a modified client can still submit a crafted frame; the score is a similarity measurement, not a liveness proof.
 - **The offline path is not multi-instance safe** — the idempotency registry is process-local, so a deployment behind more than one API instance needs a shared store before the replay guarantees hold (C1).
 - **Generalization** — contributions are protocol/design claims, and they do not claim robustness to unmodelled attack types (e.g. 3D-masked presentation).
 - **Analytics evaluation** — forecasting claims require deployment-length longitudinal data; the effectiveness-tracking loop that would produce it is designed but not implemented.

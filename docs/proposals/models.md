@@ -5,16 +5,19 @@
 > embedding server-side via MobileFaceNet ONNX (InsightFace `w600k_mbf`,
 > 512-d) with a landmark-based fallback (`backend/src/shared/face_embedding_generator.py`).
 > Scan-time matching runs server-side via cosine similarity against the stored
-> embedding; `face_match_score` is no longer client-asserted.> See ADR-068 and ADR-083.
+> embedding; `face_match_score` is no longer client-asserted.
+> See ADR-068 and ADR-083.
 > This document catalogs every model the system relies on. Honest summary: **zero trained models are introduced for anti-spoofing** — the security core is pretrained landmark tracking plus geometric/statistical heuristics that run fully offline and produce auditable evidence. **Zero trained models are used for analytics in the MVP** — at-risk prediction starts as heuristic thresholds (env-configurable); ML (logistic regression) is a planned upgrade using the identical feature vector. The face embedding pipeline uses pretrained models exclusively; we train nothing.
 
 | Component                     | Model / Library                               | Type                                                              | Where it runs                  | Trained by us?      |
 | ----------------------------- | --------------------------------------------- | ----------------------------------------------------------------- | ------------------------------ | ------------------- |
-| Face landmark tracking        | MediaPipe Face Mesh                           | Pretrained deep regression (468 landmarks)                        | Client browser (WASM)          | No                  |
+| Face landmark tracking        | MediaPipe FaceLandmarker                      | Pretrained deep regression (478 landmarks)                        | Client browser (WASM)          | No                  |
 | Face liveness grading         | EAR + Perspective-n-Point (PnP) heuristics    | Geometric/statistical algorithm                                   | Client captures, server grades | No (designed by us) |
-| Enrolled-face matching        | MobileFaceNet cosine similarity (512-d)      | Cosine similarity between stored and live embeddings              | Server                         | No                  || Face embedding generation     | MobileFaceNet ONNX (`w600k_mbf`, InsightFace) | Pretrained 512-d embedding from 3-angle photos (front/left/right) | Server                         | No                  |     | At-risk forecasting (MVP) | Heuristic thresholds (env-configurable) | Rule-based scoring (absence_rate, streak, sync_lag, trend_slope) | Server (Python) | No (rule-based) |
+| Enrolled-face matching        | MobileFaceNet cosine similarity (512-d)      | Cosine similarity between stored and live embeddings              | Server                         | No                  |
+| Face embedding generation     | MobileFaceNet ONNX (`w600k_mbf`, InsightFace) | Pretrained 512-d embedding from 3-angle photos (front/left/right) | Server                         | No                  |
+| At-risk forecasting (MVP) | Heuristic thresholds (env-configurable) | Rule-based scoring (absence_rate, streak, sync_lag, trend_slope) | Server (Python) | No (rule-based) |
 | At-risk forecasting (upgrade) | Logistic regression (scikit-learn)            | Classical ML, interpretable                                       | Server (Python)                | Planned (future)    |
-| Analytics visualization       | Chart.js (+ date client adapter)              | Non-ML charting library                                           | Client browser                 | No                  |
+| Analytics visualization       | Hand-rolled SVG components                    | Non-ML charting (no Chart.js dependency)                          | Client browser                 | No                  |
 | QR decoding                   | html5-qrcode                                  | Decoder (non-ML)                                                  | Client browser                 | No                  |
 
 ---

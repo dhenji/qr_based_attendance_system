@@ -79,19 +79,24 @@ confirmation gate, not an identity source.
 
 ### Stage 1: Session Entry
 
-[FIG: Session code input + Verify button; error states]
+[FIG: Session code input + Verify button, QR scanner, error states]
 
 1. Look at the projector in your classroom — the _session code_ is displayed
-   (e.g. `A7X-9K2M`).
-2. Type the code into **Session Code (manual entry)**.
-3. Click **Verify Code**.
+   (e.g. `A7X-9K2M`), or scan the join QR shown beside it.
+2. Type the code into **Session Code (manual entry)**, use the camera scanner,
+   upload a QR image, or open the join link.
+3. Click **Verify Code** (or let the scanned link verify it for you).
 
 The server verifies the code and fetches the _session_ config (windows,
 duration, _geofence_ radius, classroom). On failure, a generic "Invalid code"
 message is shown (no detail leak about the wrong program or an expired
 _session_).
 
-> **Session QR:** the professor's live page now displays a scannable QR code beside the session code (and offers a join link). Scanning it (camera or image upload) or opening the link auto-populates and verifies the session code, including across login redirects.
+> **Session QR:** the professor's live page displays a scannable QR whose text
+> is a join URL (`/student/scan?code=…`). Scanning it (camera or upload),
+> pasting it, or opening the link extracts the code and auto-verifies the
+> session, including across the login redirect. A QR that encodes only the bare
+> code still verifies.
 
 > **Session details:** once the code verifies, the Session Confirmation screen lists the course, session type, scheduled start time, session expiry, class end, and location before you confirm attendance. The displayed start time reflects the professor's configured (and any overridden) class start.
 
@@ -112,38 +117,51 @@ _session_).
 - `not_enrolled` — you are not registered for this _course_
 - `duplicate_scan` — this _session_ is already recorded for you
 - `student_number_mismatch` — the number does not match your account
+- `face_not_enrolled` — you have no active face enrollment; contact an administrator
 - `session_not_started` — the session has not reached its scheduled start time yet
 - `session_expired` — the session's scan window has closed
 
-### Stage 3: Session QR Camera
+### Stage 3: Location Check
 
-[FIG: QR scanner with the session QR prompt]
+[FIG: GPS accuracy pill, distance-to-boundary meter, pass/fail indicator, [Retry Location] and Continue]
 
-The app opens its camera scanner and asks you to scan the session QR shown on
-the projector. A successful scan re-verifies the session and opens the liveness
-challenge.
+Before the camera opens, the app requests a bounded high-accuracy GPS fix
+(watchPosition, up to three fixes, stopping early once accuracy is ≤ 50 m) and
+shows your accuracy, distance to the classroom, and the required radius. It
+pre-checks the distance with the **Haversine formula** against the _session_ (or
+_course_ default) _geofence_ center + radius ([D17](../project/decision-log.md)).
+The server repeats the geofence check on submit.
 
-> **Note (current build):** the professor live page now renders a scannable QR code beside the session code, so the camera stage can complete directly. "No thanks, enter manually" still returns to Stage 1 for a typed code.
+- **Within the radius** — **Continue** unlocks; **Retry Location** disappears.
+- **Outside the radius** — move closer and retry; Continue stays disabled.
+- **Low accuracy but inside the uncertainty band** — you may continue; the scan
+  is accepted and flagged for admin review instead of being rejected.
+
+> **Privacy Note**: GPS is used only for attendance validation during active scans. Your location is not tracked outside of scan sessions.
 
 ### Stage 4: Face Liveness
 
-[FIG: Live camera with face detected indicator, fixed liveness challenge stepper (Blink → Turn Left → Turn Right) with progress dots, offline badge variant]
+[FIG: Live camera with face detected indicator, six-step liveness stepper (Blink → Turn left → Center → Turn right → Center → Done) with progress dots, offline badge variant]
 
-> The live camera preview is mirrored selfie-style, so "Turn Left"/"Turn Right"
+> The live camera preview is mirrored selfie-style, so "Turn left"/"Turn right"
 > instructions point in the direction you move on screen. The underlying
 > detection uses the original (unmirrored) frames.
 
 **Liveness Challenge** ([D31](../project/decision-log.md)):
 
 ```
-● ○ ○  Blink          (Step 1 of 3)
-○ ● ○  Turn Left      (Step 2 of 3)
-○ ○ ●  Turn Right     (Step 3 of 3)
+● ○ ○ ○ ○ ○  Blink          (Step 1 of 6)
+○ ● ○ ○ ○ ○  Turn left      (Step 2 of 6)
+○ ○ ● ○ ○ ○  Center         (Step 3 of 6)
+○ ○ ○ ● ○ ○  Turn right     (Step 4 of 6)
+○ ○ ○ ○ ● ○  Center         (Step 5 of 6)
+○ ○ ○ ○ ○ ●  Done           (Step 6 of 6)
 ```
 
 1. Camera activates — detects your face
-2. Follow the prompts: **Blink** → **Turn Left** → **Turn Right**
-3. Progress dots advance on success
+2. Follow the prompts: **Blink** → **Turn left** → **Center** → **Turn right** → **Center**
+3. Progress dots advance on success; an "Automatically capture" style hint
+   shows when you are aligned
 4. The app sends the evidence bundle to the server, which re-checks the
    submitted signals (the three booleans, the EAR mean, and non-empty PnP
    evidence)
@@ -153,21 +171,13 @@ challenge.
 > liveness challenge still runs. See
 > [face-enrollment.md](../architecture/face-enrollment.md) §4.
 
-### Stage 5: Location Check & Result
+### Stage 5: Result
 
-[FIG: GPS accuracy pill, distance-to-boundary meter, pass/fail indicator, [Retry Location]; success overlay (PRESENT/LATE + time); failure overlay with reason + [Try Again]/[Request Excuse]; offline queued variant]
+[FIG: Success overlay (PRESENT/LATE + time), failure overlay with reason + [Try Again]/[Request Excuse], offline queued variant]
 
-After liveness, the app requests your location and pre-checks the distance with
-the **Haversine formula** against the _session_ (or _course_ default)
-_geofence_ center + radius ([D17](../project/decision-log.md)). The server
-repeats the geofence check on submit.
-
-**If You're Outside the Geofence**:
-
-- Move closer and retry
-- If you believe the coordinates are wrong, contact your professor
-
-> **Privacy Note**: GPS is used only for attendance validation during active scans. Your location is not tracked outside of scan sessions.
+Once location and liveness are captured, the app submits the scan. The server
+repeats the geofence and liveness checks, matches your face, and decides the
+status.
 
 **Three possible outcomes**:
 
@@ -183,8 +193,9 @@ repeats the geofence check on submit.
   - `duplicate_scan` — already scanned for this _session_
   - `outside_geofence` — GPS distance > radius
   - `liveness_failed` — failed the blink/turn challenge
-  - `face_mismatch` — only reachable if a client submits a score below 0.65;
-    the shipped app sends `1.0`
+  - `face_mismatch` — the server-computed similarity against your enrolled
+    face fell below the match threshold (0.70); retry with better lighting or
+    ask an administrator to re-enroll you
   - `not_enrolled` — not registered for this _course_
   - `session_expired` — scanned after `expires_at`
   - `student_number_mismatch` — the number does not match your account
@@ -212,7 +223,7 @@ drops. It does **not** perform face-embedding matching on the device.
    cached config when you enter the same code offline
 2. The student-ID precheck is a server call, so it is skipped offline. Your
    identity is still resolved from the signed-in token when the scan syncs
-3. Complete the liveness challenge and GPS capture; if the final upload cannot
+3. Complete the location check and the liveness challenge; if the final upload cannot
    reach the server, the evidence is queued locally in the `sync_queue`
 4. On reconnection, background sync replays the queue. The server re-checks the
    session window, geofence, liveness evidence, enrollment, and duplicate
@@ -241,9 +252,9 @@ drops. It does **not** perform face-embedding matching on the device.
 
 ## 5. Attendance History
 
-### 5.1 History — `/student/attendance/history`
+### 5.1 History — `/student/history`
 
-[FIG: Summary strip (Compliance %, Participation %, per-status counts), filters (Program, Year, Term, Course, Status, Date Range), sortable table (Date, Course, Section, Status, Time), [Request Excuse] on Absent/Late/Rejected rows, Export/Print buttons]
+[FIG: Summary strip (Compliance %, Participation %, record count), search + Course/Status filters, Print / Export CSV actions, sortable table (Date, Course, Status, Time) with [Request Excuse] and [Retake Attendance], paginator, "My excuse requests" panel below]
 
 ### 5.2 Summary Strip
 
@@ -256,12 +267,14 @@ drops. It does **not** perform face-embedding matching on the device.
 
 | Filter         | Options                                                         |
 | -------------- | --------------------------------------------------------------- |
-| **Program**    | Your _program_ (pre-filled)                                     |
-| **Year**       | Your _year level_ (pre-filled)                                  |
-| **Term**       | Select from _term structure_                                    |
-| **Course**     | Your enrolled _courses_                                         |
-| **Status**     | Multi-select: Present, Late, Excused, Absent, Pending, Rejected |
-| **Date Range** | From / To                                                       |
+| **Search**     | Free text over the loaded history rows                          |
+| **Course**     | All Courses, or one of your enrolled offerings                  |
+| **Status**     | All Statuses, or one of Present, Late, Absent, Excused, Pending, Rejected |
+| **Sort**       | Column headers: Date, Course, Status, Time                      |
+| **Pagination** | Shared pager at the bottom of the table                         |
+
+There is no Program/Year/Term/date-range control on this page — those scopes
+are fixed by your account and the server's page size.
 
 ### 5.4 Row Actions
 
@@ -283,7 +296,7 @@ You may request an excuse if:
 
 [FIG: Excuse Request form with Reason text field, optional Evidence file upload, [Submit Request] button, and original status display]
 
-1. Go to **Attendance History** (`/student/attendance/history`)
+1. Go to **Attendance History** (`/student/history`)
 2. Find the row with status Absent, Late, or Rejected
 3. Click **[Request Excuse]**
 4. Fill in:
@@ -301,9 +314,9 @@ You may request an excuse if:
 
 ### 6.4 Checking Request Status
 
-- Go to **Excuse Requests** (`/student/excuse-requests`)
-- Filter by `Pending` / `Approved` / `Rejected`
-- Click any row to view details and evidence
+- Stay on **Attendance History** (`/student/history`) and scroll to **My excuse requests**
+- Each request shows its status (`pending` / `approved` / `rejected`), the session, and the reviewer's note when one was left
+- The history row's status updates when a professor decides
 
 > **Important**: Excuse requests require professor review ([D21](../project/decision-log.md) path c). They are not automatic. Only professors may approve/reject.
 
@@ -344,9 +357,13 @@ Click any day to see:
 
 ## 8. Notifications
 
-### 8.1 Notifications — `/student/notifications`
+### 8.1 Notifications — topbar bell (no dedicated page)
 
-[FIG: Notification list with types (Attendance Recorded, Pending Sync, New Class Added, Session Expired), [Mark all as read] button]
+[FIG: NotificationBell dropdown with types (Attendance Recorded, Pending Sync, New Class Added, Session Expired), [Mark all as read] button]
+
+Notifications live in the **bell icon** in the student topbar
+(`NotificationBell` in `student/+layout.svelte`), not on a standalone
+`/student/notifications` page — that page was designed but never shipped.
 
 **Notification Types**:
 
@@ -402,9 +419,9 @@ scanned during attendance; identity comes from your signed-in account.
 | ------------------------------ | ----------------------------- |
 | Dashboard                      | `/student/dashboard`          |
 | Scan (session entry → result)  | `/student/scan`               |
-| Attendance History             | `/student/attendance/history` |
+| Attendance History             | `/student/history`            |
 | Schedule / Calendar            | `/student/schedule`           |
-| Notifications                  | `/student/notifications`      |
+| Notifications                  | Topbar bell (`NotificationBell`) — no standalone page |
 | Profile                        | `/student/profile`            |
 | Settings                       | `/student/settings`           |
 
@@ -418,9 +435,9 @@ scanned during attendance; identity comes from your signed-in account.
 | "Not enrolled" in Stage 2        | Email in wrong _course_ roster                       | Contact admin to verify enrollment                                  |
 | "Student number mismatch"        | Typed number differs from your account               | Clear the field; use the prefilled number from your profile         |
 | QR scanner has no QR to scan     | Professor UI now shows a scannable QR code beside the session code | Scan it, or open the join link / enter the code manually |
-| "Outside geofence" after Stage 4 | Too far from classroom                               | Move closer; check classroom location with professor                |
-| "Liveness failed" in Stage 4     | Camera angle; lighting; did not complete challenge   | Ensure face is centered; complete all 3 challenges; retry           |
-| "Face mismatch" in Stage 4       | Only a non-standard client sending a low score       | The shipped app sends `1.0`; retry or report the client             |
+| "Outside geofence" after Stage 3 | Too far from classroom                               | Move closer; check classroom location with professor                |
+| "Liveness failed" in Stage 4     | Camera angle; lighting; did not complete challenge   | Ensure face is centered; complete all 6 steps; retry                |
+| "Face mismatch" in Stage 4       | Server-side match score below 0.70                   | Better lighting / face the camera; ask admin to re-enroll if it persists |
 | "Session expired" after submit   | Scanned after `expires_at`                           | Cannot be undone; submit excuse request if valid reason             |
 | Offline scan rejected            | `scanned_at` > `expires_at`                          | Submit excuse request; check device time is correct                 |
 

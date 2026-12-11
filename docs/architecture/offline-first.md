@@ -35,7 +35,8 @@ Stores pending scan submissions.
 | `student_number`    | string   | Student number from the signed-in profile; confirmation check only |
 | `payload.gps`       | object   | `{lat, lng, accuracy}` nested, not flat columns              |
 | `payload.liveness_evidence` | JSON | blink, head turns, EAR, PnP                            |
-| `payload.face_match_score` | float (optional) | Placeholder supplied by the replay path; never compared to an embedding |
+| `payload.live_face_image` | string (optional) | Base64 captured frame; the server generates the live embedding for comparison |
+| `payload.live_face_embedding` | string (optional) | Client-supplied fallback embedding, used only when no image is queued |
 | `payload.scanned_at` | ISO-8601 | **Device timestamp at scan** (validated server-side per D16) |
 | `status`            | enum     | `pending` → `syncing` → `synced` / `rejected` — **client-local queue states** (NOT DB enums; server uses `SyncStatus` = `synced`/`pending`/`failed` and `QueueStatus` = `pending`/`processing`/`done`/`failed`) |
 | `attempts`          | int      | Retry counter, incremented per failure, never reset           |
@@ -78,8 +79,9 @@ Read-only snapshots of active session config (for offline display and GPS checks
 
 Stores the single device-generated AES-GCM `CryptoKey` used to encrypt the cached
 `face_embeddings` rows. Non-extractable, persisted via structured clone — no salt, no
-passphrase, and **no decrypt-on-sync path exists**: the client encrypts the server blob for
-at-rest protection and only ever compares against it locally.
+passphrase. The cached copy is for at-rest protection only: the client never decrypts or
+compares it. The server compares the live embedding on submit (and again when an offline
+scan is synced).
 
 ---
 
@@ -141,7 +143,7 @@ future hardening item.
 │       BENCHMARK_MODE                                          │
 │    7. Validate liveness evidence — skipped under              │
 │       BENCHMARK_MODE                                          │
-│    8. Validate face_match_score ≥ threshold                   │
+│    8. Generate live embedding; compare via cosine similarity  │
 │    9. Compute status:                                         │
 │       elapsed ≤ present_window → present                      │
 │       elapsed ≤ present + late window → late                  │
@@ -283,11 +285,11 @@ requests; client clears local cache.
 
 When scanning offline:
 
-1. **Face comparison** — ⚠ **Not implemented yet.** The cached embedding is stored as
-   encryption ciphertext, and no decrypt-and-compare path exists today. The client-side
-   embedding compare is a separate future slice (`student/face.svelte.ts:15-16` states this
-   explicitly: "Client-side embedding *compare* is a separate future slice … no documented
-   decrypt scheme"). Treat the steps below as the design, not the build.
+1. **Local face comparison** — not implemented. The cached embedding is stored as
+   encryption ciphertext and no decrypt-and-compare path exists, so the client never
+   compares locally. The server performs the embedding comparison when the queued scan is
+   synced; the queue carries the captured live image. The steps below describe the client;
+   the biometric decision is server-side.
 2. **GPS check** runs against cached session geofence config.
    Server-side accuracy review band (>100 m → `accuracy_low`) and hard floor
    (>1000 m → 422 `gps_accuracy_too_low`) apply to synced scans too. The scan
@@ -320,16 +322,16 @@ sequenceDiagram
 
     S->>S: Confirm student number from the signed-in profile (precheck)
     S->>S: GPS geofence check (Haversine)
-    S->>S: Face liveness challenge (blink→left→right)
+    S->>S: Face liveness challenge (blink → left → center → right → center)
     S->>S: Live face image captured for server-side embedding comparison
 
-    S->>API: POST /student/attendance/scan {session_id, student_number, gps {lat, lng, accuracy}, liveness_evidence, face_match_score, scanned_at}
+    S->>API: POST /student/attendance/scan {session_id, student_number, gps {lat, lng, accuracy}, liveness_evidence, live_face_image, scanned_at}
     API->>DB: Check idempotency key
     API->>API: Validate scanned_at vs window
     API->>API: Resolve student by token user_id; compare student_number
     API->>API: Validate geofence
     API->>API: Grade liveness evidence
-    API->>API: Apply score band to the submitted face score
+    API->>API: Generate live embedding, compare to enrolled template, apply band
     API->>API: Check enrollment + duplicate
     API->>API: Compute status (present/late/rejected)
     API->>DB: INSERT attendance_records
@@ -350,8 +352,8 @@ sequenceDiagram
     S->>S: Confirm student number from the signed-in profile
     S->>S: GPS geofence check (local cache)
     S->>S: Face liveness challenge
-    S->>S: No embedding comparison is performed; the server grades the evidence later
-    S->>Q: Enqueue {session_id, session_code, student_number, gps, liveness_evidence, scanned_at}
+    S->>S: No local embedding comparison; the live image waits for server comparison on sync
+    S->>Q: Enqueue {session_id, session_code, student_number, gps, liveness_evidence, live_face_image, scanned_at}
     Q-->>S: "Evidence saved — will verify after sync"
 
     Note over S: Network restored

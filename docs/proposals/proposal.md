@@ -3,7 +3,8 @@
 > **Historical document (2026-10-24):** this proposal describes the original
 > student-ID QR design. The shipped system resolves identity from the signed-in
 > account and has no student-ID QR scan
-> ([ADR-083](../project/decision-log.md)); face matching is not implemented.
+> ([ADR-083](../project/decision-log.md)); face matching against the enrolled
+> 512-d embedding is implemented server-side.
 >
 > **Note:** Schema design has evolved since this proposal was submitted. See `docs/architecture/migration-strategy.md` for the current target schema (a `course_offerings` table now decouples courses from program/year/schedule, and professor assignments/enrollments reference offerings).
 
@@ -324,7 +325,8 @@ Rejection reasons: `duplicate`, `outside_geofence`, `liveness_failed`, `face_mis
 | QR Library      | html5-qrcode                                       | QR decoding and live detection in browser                       |
 | Face Tracking   | MediaPipe Face Mesh / face-api.js                  | Landmark tracking, blink & head-pose challenges                 |
 | Face Embeddings | MobileFaceNet ONNX (`w600k_mbf`, as-built)        | 512-d face embeddings for enrolled-face matching (supersedes the 128-d face-api.js design) |
-| Charts          | Chart.js (+ date adapter)                          | Analytics dashboards wrapped in reusable Svelte component (D41) || Analytics       | Heuristic thresholds (MVP), scikit-learn (upgrade) | At-risk scoring, compliance/participation metrics               |
+| Charts          | Chart.js (+ date adapter)                          | Analytics dashboards wrapped in reusable Svelte component (D41) |
+| Analytics       | Heuristic thresholds (MVP), scikit-learn (upgrade) | At-risk scoring, compliance/participation metrics               |
 | Auth / Sessions | HMAC-SHA256                                        | Session code generation & verification                          |
 | Encryption      | AES-256-GCM (backup), pgcrypto (embeddings)        | Backup encryption, face embedding encryption at rest            |
 | Hosting         | Docker + cloud VPS                                 | Deployment and scaling                                          |

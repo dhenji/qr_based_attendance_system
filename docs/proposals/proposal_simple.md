@@ -3,7 +3,8 @@
 > **Historical document (2026-10-24):** this proposal describes the original
 > student-ID QR design. The shipped system resolves identity from the signed-in
 > account and has no student-ID QR scan
-> ([ADR-083](../project/decision-log.md)); face matching is not implemented.
+> ([ADR-083](../project/decision-log.md)); face matching against the enrolled
+> 512-d embedding is implemented server-side.
 
 **Course**: Software Engineering 1
 
@@ -52,7 +53,8 @@ A web-based application that:
 | Session Code            | Professor shares a code with present/late windows; required to submit attendance         |
 | GPS Verification        | Ensures student is inside the classroom                                                  |
 | Face Liveness           | Blink→left→right challenges to block photo, replay & distortion tricks                   |
-| Face Enrollment         | Admin captures 3-angle photos; 512-d embeddings (MobileFaceNet)                          || Academic Structure      | Program → Year Level → Course Offering hierarchy (discrete Course templates)  |
+| Face Enrollment         | Admin captures 3-angle photos; 512-d embeddings (MobileFaceNet)                          |
+| Academic Structure      | Program → Year Level → Course Offering hierarchy (discrete Course templates)  |
 | Window-Based Attendance | Present/late windows, duration expiry, per-session overrides                             |
 | Excuse Workflow         | 3 paths: professor quick-excuse, with evidence, student request                          |
 | Offline Mode            | Saves attendance locally when no internet; auto-uploads later                            |
@@ -82,7 +84,8 @@ A web-based application that:
 | Frontend        | JavaScript (SvelteKit)                    |
 | Database        | PostgreSQL                                |
 | Charts          | Chart.js (analytics dashboards)           |
-| Face Embeddings | MobileFaceNet ONNX (512-d, as-built)      || Platform        | Progressive Web App (works on any device) |
+| Face Embeddings | MobileFaceNet ONNX (512-d, as-built)      |
+| Platform        | Progressive Web App (works on any device) |
 
 ## 8. CS Concepts Used
 

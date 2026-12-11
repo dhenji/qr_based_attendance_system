@@ -27,7 +27,7 @@ The attendance flow applies these layers in order. D27's original step 2
 (student-ID QR) is now a typed/prefilled confirmation gate — see
 [ADR-083](docs/project/decision-log.md).
 
-`authenticated identity → session entry → student-ID confirmation → GPS geofence → face liveness → uniqueness/enrollment check`
+`authenticated identity → session entry → student-ID confirmation → GPS geofence → face liveness → face match → uniqueness/enrollment check`
 
 Identity is resolved from the bearer token, never from the request body. A body
 naming a different student is rejected with `403 student_number_mismatch` and
@@ -58,7 +58,7 @@ loading" path kept as a literal string.
 **Review-band face matches** (`review_low <= score < threshold`) store their
 computed status (`present`/`late`) as `validation_status` — not `pending`. The
 computed value is kept in `original_status` so an administrator can restore it
-via `POST /admin/attendance/review/{id}/resolve`. The review queue keys on the
+via `PATCH /admin/attendance/liveness-review/{record_id}/resolve`. The review queue keys on the
 `evidence.review` flag (not `validation_status`), so a record whose match score
 is in the band reads as `present`/`late` everywhere (student history, professor
 active session, and admin queue alike). The same flag is set for
@@ -113,9 +113,9 @@ session is `closed`. Scanned students keep their server-decided status.
 > "Retake Photo", with an "Automatically capture when aligned" toggle) before
 > advancing to the next angle. Every attendance
 > submission follows the canonical **5-step scan flow (D27)**:
-> `session entry → student-ID QR → GPS geofence → face liveness + match → uniqueness/enrollment check`.
+> `session entry (code/QR) → student-ID confirmation → GPS geofence → face liveness + match → uniqueness/enrollment check`.
 > Any single failure rejects the record with one of the canonical D15 rejection
-> reasons: `duplicate`, `outside_geofence`, `liveness_failed`, `face_mismatch`,
+> reasons: `duplicate_scan`, `outside_geofence`, `liveness_failed`, `face_mismatch`,
 > `face_not_enrolled`, `not_enrolled`, `session_expired`, `session_not_started`,
 > `stub_embedding`.
 >
@@ -141,7 +141,7 @@ session is `closed`. Scanned students keep their server-decided status.
 | #   | Layer                   | What It Prevents                                                   | CS Concept                                  |
 | --- | ----------------------- | ------------------------------------------------------------------ | ------------------------------------------- |
 | 1   | Session Entry (code/QR) | Outsiders submitting attendance                                    | HMAC-SHA256                                 |
-| 2   | Student-ID QR           | Wrong identity / unattended devices                                | QR payload = student number                 |
+| 2   | Student-ID Confirmation | Wrong identity / unattended devices                                | Prefilled number vs signed-in account       |
 | 3   | GPS Geofencing          | Remote/fake submissions                                            | Haversine Algorithm                         |
 | 4   | Face Liveness + Match   | Photos, replay & distortion tricks; requires prior face enrollment | Blink/turn challenge + embedding similarity |
 | 5   | Uniqueness + Enrollment | Same ID used twice / non-enrolled students                         | DB Constraint + FK Check                    |
@@ -228,9 +228,9 @@ The MediaPipe face-landmark model and its WASM runtime are vendored under
 │   │   ├── shared/       # enums.py (16 enums), mixins.py, base.py (CRUD base), pagination.py (bounds + normalize/paginate helpers), email.py (+ otp_email.py renderer), validators.py, captcha.py, rate_limit.py, cache.py, dependencies.py, csv_import.py, constants.py, exceptions.py (cross-feature exception taxonomy), query.py (apply_if + ILIKE helpers), audit.py, rates.py, storage.py, datetimes.py (UTC/end-of-day helpers), assignments.py (active assignment predicate), accounts.py (account display identity)
  │   │   ├── api/          # deps.py (_get_db, DbSession (function-scoped Depends), _get_current_user, _get_optional_current_user, require_role, AdminUser, *ServiceDep incl. SessionServiceDep) + router.py (23 routers over 15 mount paths, no prefix= arg — each APIRouter bakes its own prefix in)
 │   │   ├── features/     # 18 slices: admin, analytics, attendance, auth, course, course_professor, dashboard, enrollment, excuse, face_enrollment, professor, program, reports, session, student, sync, system, upload
-│   │   │   └── */        # model.py in 13 slices (21 classes; admin, dashboard, face_enrollment, reports, upload are model-less); see the router table below for mount points. 23 mounted routers over 24 *router*.py files — enrollment intentionally unmounted; service.py ×15, schema.py ×15, exceptions.py ×13, constants.py ×12
+│   │   │   └── */        # model.py in 13 slices (22 classes; admin, dashboard, face_enrollment, reports, upload are model-less); see the router table below for mount points. 23 mounted routers over 24 *router*.py files — enrollment intentionally unmounted; service.py ×15, schema.py ×15, exceptions.py ×13, constants.py ×12
  │   │   └── tests/        # pytest suite — 1169 cases in 95 files. conftest.py (test_db_session, api_client/test_client, auth_headers, factories) + sync hand-rolled-fake tests + DB-backed async tests. Config: backend/pytest.ini
-│   ├── alembic/          # env.py imports all 13 feature models; 31 revisions, head 768d6ae62710 (attempt-counter check constraint). Chain: 679a319c12d6 (baseline) → 2a437ca93c53 (MFA backup codes) → 33eabbfbfa6a (enrollment timestamps) → c3e913d02be0 (FK restrict) → a562c3f8a6f7 (risk staging) → d4e5f6a7b8c9 (app settings) → e7f8a9b0c1d2 (audit logs) → f4a9c2b7d103 (app-settings key) → b1c4e7f0a2d6 (timestamp indexes) → 1e1582c4e9f8 (drop users.username, ADR-073) → c9d4e5f6a7b8 (session types + offering components, D77) → e8f9a0b1c2d3 (term weeks, D86) → f1a2b3c4d5e6 (drop course_professors.semester) → b2c3d4e5f6a7 (repair assignment ranges) → c3d4e5f6a7b8 (demote duplicate primaries) → d5e6f7a8b9c0 (audit action index) → e6f7a8b9c0d1 (schedule override + geofence radius) → f7a8b9c0d1e2 (offering window defaults, D93) → a8b9c0d1e2f3 (start-window columns, D94) → b9c0d1e2f3a4 (session is_remote) → 199665127004 (geofence enabled) → 2a3b4c5d6e7f (face-embedding algorithm) → g8h9i0j1k2l3 (lockout escalation) → 850d6b2e1652 (OTP failed attempts) → ff8df9fe1302 (token_version) → a19c02a79e75 (last_activity_at) → c2d3e4f5a6b7 (Super Admin recovery fields) → h9i0j1k2l3m4 (attempt limit) → 55d6238fab9f (attempt counters) → 768d6ae62710 (attempt-counter check constraint)
+│   ├── alembic/          # env.py imports all 13 feature models; 31 revisions, head 768d6ae62710 (attempt-counter check constraint). Chain: 679a319c12d6 (baseline) → 2a437ca93c53 (MFA backup codes) → 33eabbfbfa6a (MFA code fingerprint) → c3e913d02be0 (enrollment created_at) → a562c3f8a6f7 (FK restrict) → d4e5f6a7b8c9 (risk staging) → e7f8a9b0c1d2 (app settings) → f4a9c2b7d103 (audit logs) → b1c4e7f0a2d6 (app-settings key) → 1e1582c4e9f8 (timestamp indexes) → c9d4e5f6a7b8 (drop users.username) → e8f9a0b1c2d3 (session types + offering components, D77) → f1a2b3c4d5e6 (term weeks, D86) → b2c3d4e5f6a7 (drop course_professors.semester) → c3d4e5f6a7b8 (repair assignment ranges) → d5e6f7a8b9c0 (demote duplicate primaries) → e6f7a8b9c0d1 (audit action index) → f7a8b9c0d1e2 (schedule override + geofence radius) → a8b9c0d1e2f3 (offering window defaults, D93) → b9c0d1e2f3a4 (start-window columns, D94) → 199665127004 (session is_remote) → 2a3b4c5d6e7f (geofence enabled) → g8h9i0j1k2l3 (face-embedding algorithm) → 850d6b2e1652 (lockout escalation) → ff8df9fe1302 (OTP failed attempts) → a19c02a79e75 (token_version) → c2d3e4f5a6b7 (last_activity_at) → h9i0j1k2l3m4 (Super Admin recovery fields) → 55d6238fab9f (attempt limit) → 150e539828ad (attempt counters) → 768d6ae62710 (attempt-counter check constraint)
 │   ├── requirements.txt # Python dependencies (includes the pinned Ruff)
 │   ├── pyproject.toml   # Ruff lint/format config (ADR-094)
 │   ├── pytest.ini       # pytest config (testpaths, asyncio_mode, markers)
@@ -362,8 +362,8 @@ Backend (`backend/.env.example`):
 | `LOCKOUT_ATTEMPTS`                | `5`                                                                    | Failed login attempts before lockout                                          |
 | `LOCKOUT_DURATION_MINUTES`        | `15`                                                                   | Lockout duration after failed attempts                                        |
 | `LOCKOUT_ESCALATION_MINUTES`      | `1,5,15,30,60,120`                                                    | Escalating lockout durations (minutes) by consecutive lockout count; caps at 120 |
-| `FACE_MATCH_THRESHOLD`            | `0.50`                                                                 | Cosine threshold for server-side face matching                                |
-| `FACE_REVIEW_BAND_LOW`            | `0.45`                                                                 | Lower bound of the review band                                                |
+| `FACE_MATCH_THRESHOLD`            | `0.70`                                                                 | Cosine threshold for server-side face matching                                |
+| `FACE_REVIEW_BAND_LOW`            | `0.65`                                                                 | Lower bound of the review band                                                |
 | `FACE_EMBEDDING_VERSION`          | `1`                                                                    | Embedding format version; bump to force re-enrollment                         |
 | `FACE_EMBEDDING_MODEL`            | `mobilefacenet`                                                        | `mobilefacenet` (local ONNX) or fallback to landmarks                        |
 | `MOBILEFACENET_MODEL_PATH`        | _(empty)_                                                              | Optional override path to the ONNX model                                      |
@@ -449,12 +449,13 @@ needed, because `conftest.py` defaults to in-memory SQLite.
 
 ```bash
 cd backend
-DEBUG=true JWT_SECRET=test-secret-0123456789abcdef PYTHONPATH=src .venv/bin/python -m pytest src/tests -q
+PYTHONPATH=src .venv/bin/python -m pytest src/tests -q
 ```
 
-`DEBUG=true` and a `JWT_SECRET` are only needed for the pre-existing tests,
-which build `Settings()` themselves; `conftest.py` sets both for everything
-it owns. `PYTHONPATH=src` is what makes `core.*`/`features.*` importable.
+`conftest.py` sets `DEBUG`, `JWT_SECRET`, and `INSTITUTION_TIMEZONE` before
+`core.config` is imported, so the suite needs no env prefix. `PYTHONPATH=src`
+keeps `core.*`/`features.*` importable for the module entry points that do not
+go through pytest's package discovery.
 
 To run the same suite against a real Postgres from the local venv (instead
 of SQLite), create a dedicated test database first — the suite runs
@@ -511,8 +512,8 @@ cd frontend && npm run check:watch
 Ruff is the backend linter and formatter (`backend/pyproject.toml`, pinned in
 `backend/requirements.txt`; the `lint` CI job installs that exact pin and runs
 `ruff check` / `ruff format --check` from `backend/` — ADR-094). Editor defaults
-live in `.editorconfig`. The backend suite is 1169 cases across 95 files (340
-sync + 785 async test functions, plus parametrized expansions).
+live in `.editorconfig`. The backend suite is 1169 cases across 95 files (339
+sync + 783 async test functions, plus parametrized expansions).
 
 The frontend suite is 331 cases across 40 files using Vitest + @testing-library/svelte
 (jsdom) under `frontend/src/**/*.test.ts`; run it with `npm run test` / `npm run test:coverage`.

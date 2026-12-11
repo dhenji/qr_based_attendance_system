@@ -90,10 +90,11 @@ DTO field names below are canonical and exotic DB column names are mapped where 
 ## Session QR Payload (D18)
 
 Returned by the session-open API. The payload is JSON containing the
-HMAC-derived session code; it is **not signed**. The current professor UI
-displays only the code (no QR image), and the scan page posts whatever string
-it decodes as `code` — so only a QR encoding the bare session code can be
-verified today.
+HMAC-derived session code; it is **not signed**. The professor live-session page
+renders a scannable QR whose text is a student join URL
+(`{origin}/student/scan?code=…`), and the scan page extracts `code` from that URL
+(or from any pasted text carrying `?code=`) before calling verify — the JSON
+payload itself is never parsed by the client.
 
 ```json
 {
@@ -251,10 +252,9 @@ reactivate with `is_active: true`.
 | ---------------- | ----------------------------------------------------------------------------------- |
 | **Request**      | `{ year_number: int, label: string, term_structure: { terms: [{ code, label, weeks?: int }] } }` |
 | **Response 201** | Created year level                                                                  |
-
 | **Errors**       | 409 `year_number_exists` |
-
 | **Notes**        | `year_number` is unique per program, but there is deliberately no `year_number <= program.total_years` check — the `1..total_years` bound is enforced only by the Programs UI and Setup Wizard year pickers (frontend-only). Empty `terms: []` is accepted; the Setup Wizard treats termless years as unusable for offerings (frontend-only), while the API accepts an offering on a termless year with a free-text `semester`. `terms[].weeks` is the term's session length (D86), optional `1..52`, stored in the JSONB `term_structure`; offerings offered in that term derive their `semester_weeks` from it (missing → 18). |
+
 #### `GET /admin/programs/{program_id}/years/{year_id}`
 
 |                  |                                                               |
@@ -268,8 +268,8 @@ reactivate with `is_active: true`.
 | ---------------- | ------------------------------------------ |
 | **Request**      | `{ label?, term_structure?, sort_order? }` |
 | **Response 200** | Updated year level                         |
-
 | **Errors**       | 404 `year_level_not_found` · 409 `term_code_in_use` |
+
 #### `DELETE /admin/programs/{program_id}/years/{year_id}`
 
 Archive year level. Restrict if courses exist.
@@ -355,7 +355,6 @@ A course offering is a specific instance of a course template for a program, yea
 |                  |                                                                                  |
 | ---------------- | -------------------------------------------------------------------------------- |
 | **Response 200** | Course offering (with `components` + `session_types`, as in the list) |
-
 | **Errors**       | 404 `offering_not_found` |
 
 #### `GET /admin/offerings/{offering_id}/components`
@@ -365,7 +364,6 @@ List the offering's active scheduled components, oldest first.
 |                  |                                                        |
 | ---------------- | ------------------------------------------------------ |
 | **Response 200** | `[Component]` (bare array, like the professors list)   |
-
 | **Errors**       | 404 `offering_not_found` |
 
 #### `POST /admin/offerings/{offering_id}/components`
@@ -376,9 +374,7 @@ Add a scheduled component (lecture/lab) to an offering.
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | **Request**      | `{ session_type: "lecture" \| "lab", schedule_days: string, schedule_start_time: time, schedule_end_time: time, classroom_name?: string, classroom_lat?: numeric, classroom_lng?: numeric }` |
 | **Response 201** | Created component                                                                                                            |
-
 | **Errors**       | 404 `offering_not_found` · 409 `component_exists` · 422 `weekly_hours_exceed_units` · 422 `weekly_hours_below_units` |
-
 | **Notes**        | When the change leaves exactly one active component, its schedule/room is mirrored onto the offering columns (the legacy display default and session fallback); with zero or several, the offering columns are left untouched. An add must meet the course's `units` (D79) or converge toward them; reactivating an archived component revalidates the same way. Plain meeting edits reshape freely (D81). |
 
 #### `PATCH /admin/offerings/{offering_id}/components/{component_id}`
@@ -387,7 +383,6 @@ Add a scheduled component (lecture/lab) to an offering.
 | ---------------- | ------------------------------------------------------------------------ |
 | **Request**      | Any mutable component field (`schedule_days`, `schedule_start/end_time`, `classroom_*`, `is_active`) |
 | **Response 200** | Updated component                                                        |
-
 | **Errors**       | 404 `offering_not_found` · 404 `component_not_found` · 422 `invalid_schedule_window` · 422 `weekly_hours_exceed_units` · 422 `weekly_hours_below_units` |
 
 #### `DELETE /admin/offerings/{offering_id}/components/{component_id}`
@@ -397,8 +392,8 @@ Archive a scheduled component (soft-delete: `is_active=false`).
 |                  |            |
 | ---------------- | ---------- |
 | **Response 204** | No content |
-
 | **Errors**       | 404 `offering_not_found` · 404 `component_not_found` |
+
 #### `PATCH /admin/offerings/{offering_id}`
 
 |                  |                                                |
@@ -417,7 +412,6 @@ reactivate with `is_active: true`.
 |                  |            |
 | ---------------- | ---------- |
 | **Response 204** | No content |
-
 | **Errors**       | 409 `not_archived` (record is still `is_active=true`)<br>409 `offering_has_enrollments` (students are still enrolled)<br>409 `offering_has_sessions` (sessions were already opened — history is kept)<br>409 `offering_has_assignments` (professor assignments still reference it, including ended ones)<br>404 `offering_not_found` |
 | **Notes**        | Guards run in FK order (enrollments → sessions → assignments) so a `RESTRICT` violation can never surface as a 500. Components are owned by the offering and are removed with it once the guards pass. One `delete` audit row on `course_offering` per hard delete. |
 Professor assignments are effective-dated. At most **one primary**
@@ -430,8 +424,8 @@ the next starts tomorrow).
 |                  |                                                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | **Response 200** | `[{ offering_id, professor_id, is_primary, effective_from, effective_to, semester, has_sessions, assigned_by, assigned_at }]` — a bare array, **not** `{ items: […] }`. The only non-paginated list in the app, so the row is outside the `?page/?size` convention. `has_sessions` is true when at least one session was opened while this exact effective window authorized the professor; the admin UI hides permanent removal for those rows. |
-
 | **Errors**       | 404 `offering_not_found` |
+
 #### `POST /admin/offerings/{offering_id}/professors`
 
 Assign professor to course offering.
@@ -537,10 +531,10 @@ filters on professor screens and the active-session "Enrolled" count).
 | ---------------- | ----------------------------------------------------------------- |
 | **Query**        | `?section=&search=&page=1&size=20`                                |
 | **Response 200** | `{ items: [{ student_id, name, email, section, enrolled_at }], total, page, size }` |
+| **Errors**       | 404 `offering_not_found` |
 
 ---
 
-| **Errors**       | 404 `offering_not_found` |
 ### Face Enrollment
 
 #### `POST /admin/face-enrollment/{student_id}`
@@ -560,10 +554,20 @@ Check enrollment status.
 |                  |                                                                  |
 | ---------------- | ---------------------------------------------------------------- |
 | **Response 200** | `{ enrolled: bool, face_enrolled_at?, face_embedding_version? }` |
+| **Errors**       | 404 `student_not_found`                                           |
 
----
+#### `DELETE /admin/face-enrollment/{student_id}`
 
-| **Errors**       | 404 `student_not_found` |
+Revoke an enrollment without deactivating the student. Clears
+`face_embedding`/`face_embedding_algorithm`/`face_enrolled_at`, bumps
+`face_embedding_version` (so cached device copies stop matching), drops the
+in-process embedding cache entry, and audits `revoke` on `face_enrollment`.
+
+|                  |                                      |
+| ---------------- | ------------------------------------ |
+| **Response 204** | _(no body)_                          |
+| **Errors**       | 404 `student_not_found`              |
+
 ### Analytics
 
 #### `GET /admin/analytics/overview`
@@ -605,14 +609,14 @@ Semester/dates are filter axes, not identity.
 
 |                  |                                                                                   |
 | ---------------- | --------------------------------------------------------------------------------- |
-| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&granularity=daily              | weekly | monthly&date_from?&date_to?&session_type=lecture\|lab?` |
+| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&granularity=daily              \| weekly \| monthly&date_from?&date_to?&session_type=lecture\|lab?` |
 | **Response 200** | `{ items: [{ date, compliance_rate, participation_rate, total_sessions }], ... }` |
 
 #### `GET /admin/analytics/at-risk`
 
 |                  |                                                                                                                                                               |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&risk_level=low                                                                                             | medium | high` |
+| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&risk_level=low                                                                                             \| medium \| high` |
 | **Response 200** | `{ items: [{ student_id, student_name, program, year_level, offering_id, course_code, course_name, absence_rate, max_streak, trend_slope, risk_level, computed_at }], ... }` |
 
 #### `POST /admin/analytics/export`
@@ -645,7 +649,7 @@ live `student_risk_scores` are untouched until `promote`.
 |                  |                                                                                                                                                               |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Role**         | admin                                                                                                                                                         |
-| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&risk_level=low                                                                                             | medium | high&unpromoted_only=false&...` |
+| **Query**        | `?program_id?&year_level_id?&semester?&course_ids?&risk_level=low                                                                                             \| medium \| high&unpromoted_only=false&...` |
 | **Response 200** | `{ items: [{ student_id, student_name, program, year_level, offering_id, course_code, course_name, absence_rate, max_streak, trend_slope, risk_level, computed_at, promoted_at }], ... }` |
 
 #### `POST /admin/analytics/risk-staging/promote`
@@ -687,8 +691,8 @@ List structural changes (audit log for program/year/course mutations).
 | **Query**        | `?page=1&size=20`                                                                                                                                                                                                      |
 | **Response 200** | `{ items: [{ id, action, entity_type, entity_id, old_value, new_value, performed_by, performed_at, actor, subject, summary, action_label, changes }], total, page, size }` |
 | **Notes**        | Admin-only. `entity_type` is one of `program`, `year_level`, `course`, `course_offering`, `offering_component`; assignment/enrollment changes are audited separately and surface on `GET /admin/audit-logs`. `old_value`/`new_value` are JSON snapshots, null on create/delete respectively. The shape is the audit row's — see below. |
-
 | **Errors**       | 503 `storage_unconfigured` |
+
 #### `GET /admin/audit-logs`
 
 The full audit trail — every sensitive mutation, not just the structural ones.
@@ -766,8 +770,8 @@ Trigger a full backup.
 |                  |                                   |
 | ---------------- | --------------------------------- |
 | **Response 202** | `{ backup_id, status: "started" }` |
-
 | **Errors**       | 503 `storage_unconfigured` · 409 `backup_in_progress` · 500 `backup_failed` |
+
 #### `GET /admin/backups/{backup_id}/download`
 
 Download backup file.
@@ -775,8 +779,8 @@ Download backup file.
 |                  |                      |
 | ---------------- | -------------------- |
 | **Response 200** | Binary file download |
-
 | **Errors**       | 503 `storage_unconfigured` · 404 `backup_not_found` |
+
 #### `POST /admin/system/sync/flush`
 
 Reconcile pending `sync_queue` rows now. Each queued entry mirrors a scan
@@ -817,7 +821,7 @@ List pending excuse requests.
 
 |                  |                                                 |
 | ---------------- | ----------------------------------------------- |
-| **Query**        | `?status=pending                                | approved | rejected&page=1&size=20` |
+| **Query**        | `?status=pending\|approved\|rejected&page=1&size=20` |
 | **Response 200** | `{ items: [ExcuseRequest], total, page, size }` |
 
 > `ExcuseRequest` carries its display identity, resolved by the slice
@@ -840,8 +844,8 @@ dashboard's "Attendance at a glance" strip. See ADR-083.
 
 |                  |                                                                                          |
 | ---------------- | ---------------------------------------------------------------------------------------- |
-| **Query**        | `?course_id?&professor_id?&date_from?&date_to?`                                          |
-| **Response 200** | `{ items: [{ course_id, course_code, course_name, sessions_count, avg_rate, trend }] }`  `trend: "up" \| "down" \| "flat"` |
+| **Query**        | `?program_id?&year_level_id?&semester?&session_type=lecture\|lab?&course_id?&professor_id?&date_from?&date_to?` |
+| **Response 200** | `{ items: [{ course_id, course_code, course_name, sessions_count, avg_rate, trend, present, late, excused, rejected }] }`  `trend: "up" \| "down" \| "flat"` |
 
 #### `GET /admin/attendance/overview/export`
 
@@ -849,7 +853,7 @@ CSV export of the current overview filter set (wireframes.md 4.6 "Export Overvie
 
 |                  |                                                                                            |
 | ---------------- | ------------------------------------------------------------------------------------------ |
-| **Query**        | Same filters as `GET /admin/attendance/overview`                                            |
+| **Query**        | `?course_id?&professor_id?&date_from?&date_to?` — subset of the overview filters            |
 | **Response 200** | CSV file download (all rows, not just the page)                                            |
 
 #### `GET /admin/attendance/recent-scans`
@@ -861,22 +865,54 @@ Latest scans feed for the admin dashboard (wireframes.md 4.1).
 | **Query**        | `?limit=10`                                                          |
 | **Response 200** | `{ items: [{ id, scanned_at, student_name, course_code, status }] }` |
 
+#### `GET /admin/attendance/summary`
+
+Aggregate KPIs over the same filter set as `/records` (the Attendance tab's summary strip and previous-period deltas).
+
+|                  |                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| **Query**        | `?program_id?&year_level_id?&semester?&session_type=lecture\|lab?&course_id?&professor_id?&status?&date_from?&date_to?` |
+| **Response 200** | `{ total_records, present, late, excused, rejected, compliance_rate, participation_rate, total_sessions, total_students, previous_compliance_rate, previous_participation_rate }` |
+
+#### `GET /admin/attendance/records`
+
+Paginated, sortable, searchable detailed attendance records (the Attendance tab's records table).
+
+|                  |                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| **Query**        | `?program_id?&year_level_id?&semester?&session_type?&course_id?&professor_id?&status?&student_search?&date_from?&date_to?&page=1&size=20&sort_by=scanned_at&sort_dir=desc` |
+| **Response 200** | `{ items: [{ id, student_id, student_name, student_number, course_id, course_code, course_name, program_code, year_level_label, session_code, status, scanned_at, professor_name }], total, page, size }` |
+| **Notes**        | `professor_name` is resolved server-side; `student_search` matches name or student number. `date_to` is normalized to end-of-day. |
+
+#### `GET /admin/attendance/records/export`
+
+CSV export of the records table over the current filter set.
+
+|                  |                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| **Query**        | Same filters as `/records`, without `page`/`size`/`sort_by`/`sort_dir`               |
+| **Response 200** | `attendance-records.csv` download                                                   |
+
 ### Liveness Review
 
-Queue of attendance records flagged for manual review — records whose
-`face_match_score` fell in the review band
-`[FACE_REVIEW_BAND_LOW, FACE_MATCH_THRESHOLD)` (0.65–0.70) submitted with
-`liveness_evidence.review=true` and `validation_status=pending`.
+Queue of attendance records flagged for manual review — a `face_match_score`
+inside the review band `[FACE_REVIEW_BAND_LOW, FACE_MATCH_THRESHOLD)`
+(0.65–0.70) and/or a geofence-uncertain scan. Flagged rows keep their computed
+`present`/`late` status in `validation_status` (the pre-review value is
+preserved in `original_status`); the queue keys on `liveness_evidence.review`,
+never on `validation_status`. `liveness_evidence.review_reason` records why the
+row was flagged (`face_review_band`, `geofence_uncertainty`, comma-joined).
 
 #### `GET /admin/attendance/liveness-review`
 
-List flagged records for manual review.
+List flagged records for manual review. `status` defaults to `pending`; any
+other value outside `pending`/`approved`/`rejected` is 422 `invalid_status`.
 
 |                  |                                                                     |
 | ---------------- | ------------------------------------------------------------------- |
-| **Query**        | `?status=pending                                                    | approved | rejected&page=1&size=20` |
+| **Query**        | `?status=pending\|approved\|rejected&page=1&size=20`                |
 | **Response 200** | `{ items: [{ id, student_number, student_name, session_code, course_code, face_match_score, evidence, scanned_at }], total, page, size }` |
-| **Notes**        | `evidence` is the stored `liveness_evidence` JSONB (review flag, EAR/PnP samples). Only `status=pending` records are actionable. |
+| **Notes**        | `evidence` is the stored `liveness_evidence` JSONB (review flag, `review_reason`, EAR/PnP samples, and — for geofence flags — the `geofence` sub-object). Only `status=pending` rows are actionable. |
 
 #### `PATCH /admin/attendance/liveness-review/{record_id}/resolve`
 
@@ -887,8 +923,8 @@ Approve or reject a flagged record.
 | **Request**      | `{ decision: "approve" \| "reject", note?: string }`                              |
 | **Response 200** | `{ id, status, reviewed_by, reviewed_at }`                                        |
 | **Notes**        | `approve` restores the computed present/late status; `reject` sets `rejected`. Both clear `liveness_evidence.review`. `note` (≤1000 chars, stripped) is stored as `liveness_evidence.review_note` and returned by the list endpoint's `evidence`. Resolving an already-resolved record is 409 `review_not_pending`. The decision is also written to the audit trail as `approve` / `reject` on `attendance_record`, visible on `GET /admin/audit-logs`. |
-
 | **Errors**       | 404 `review_not_found` · 409 `review_not_pending` |
+
 ### Students, Professors & Archive
 
 #### `POST /admin/students/import`
@@ -1007,8 +1043,8 @@ Create a student (wireframes.md 4.2 -> Create Student).
 | **Request**      | `{ student_id, first_name, middle_name?, last_name, email, program_id, year_level_id, section }`                        |
 | **Response 201** | `{ id, student_id, first_name, middle_name, last_name, email, program_id, year_level_id, program_code, year_level_label, section, is_active }`                          |
 | **Notes**        | Identity is by email only, and email is unique across users. There is no `username` field anywhere in the contract (removed in ADR-073). Re-creating a roster row for an address whose login was deactivated by a prior hard-delete reclaims that login: fresh CLAIM OTP proof + exactly one live unclaimed roster match required (D72); otherwise 409 `user_exists` / `ambiguous_account` / `unrecognized_email` / `roster_link_impossible`. |
-
 | **Errors**       | 404 `year_level_not_found` · 409 `student_email_exists` · 409 `student_id_exists` · 422 `year_level_program_mismatch` |
+
 #### `GET /admin/students/{student_id}`
 
 Single student detail.
@@ -1017,8 +1053,8 @@ Single student detail.
 | ---------------- | ------------------------------------------------------------------------------------------------------ |
 | **Response 200** | `{ id, student_id, first_name, middle_name, last_name, email, program_id, year_level_id, program_code, year_level_label, section, is_active, created_at, scan_count, face_enrolled: bool, face_enrolled_at?, face_embedding_version? }` |
 | **Notes**        | Detail response also carries `student_number` (same `students.student_id` column) — see `GET /student/profile`. |
-
 | **Errors**       | 404 `student_not_found` · 404 `year_level_not_found` |
+
 #### `PATCH /admin/students/{student_id}`
 
 Update student fields (program/year-level/sections; clears face enrollment on identity change).
@@ -1028,8 +1064,8 @@ Update student fields (program/year-level/sections; clears face enrollment on id
 | **Request**      | `{ first_name?, middle_name? (null clears), last_name?, email?, program_id?, year_level_id?, section?, is_active? }` |
 | **Response 200** | Updated student                                      |
 | **Notes**        | Soft-deactivate via `is_active=false` (re-activate with `true`). Archiving also deactivates the linked `users` row (`users.is_active=false`); reactivating restores it — the login gate reads `users.is_active` alone (D71). Each sync writes one `UPDATE/USER` audit row. |
-
 | **Errors**       | 404 `student_not_found` · 404 `year_level_not_found` · 409 `student_email_exists` · 422 `year_level_program_mismatch` |
+
 #### `GET /admin/professors`
 
 List professors with claim status (wireframes.md 4.4).
@@ -1048,8 +1084,8 @@ Create a professor (wireframes.md 4.4).
 | **Request**      | `{ first_name, middle_name?, last_name, email, department, courses?: [offering_id] }`                   |
 | **Response 201** | `{ id, first_name, middle_name, last_name, email, department, is_active, claim_status }`                                   |
 | **Notes**        | `courses` assigns offerings immediately via `assign_professor` (course_professors rows); users are NOT created for professors. Identity is by email only (no `username` — ADR-073). |
-
 | **Errors**       | 404 `offering_not_found` · 409 `professor_email_exists` |
+
 #### `GET /admin/professors/{professor_id}`
 
 Single professor detail.
@@ -1067,10 +1103,10 @@ Update professor fields + course assignments.
 | **Request**      | `{ first_name?, middle_name? (null clears), last_name?, email?, department?, is_active?, courses?: [offering_id] }` |
 | **Response 200** | Updated professor                                                    |
 | **Notes**        | `courses` replaces the assignment set (removes missing; keeps provided). `is_active=false` also deactivates the linked `users` row; `true` restores it (D71, same as students). |
+| **Errors**       | 404 `offering_not_found` · 409 `professor_email_exists` |
 
 ---
 
-| **Errors**       | 404 `offering_not_found` · 409 `professor_email_exists` |
 ### Admin Users & Reset
 
 Admin accounts are never self-registered (wireframes.md 4.13). Super Admins manage
@@ -1089,13 +1125,15 @@ password-only flow.
 | PATCH  | `/admin/users/{user_id}/reactivate`          | Reactivate a deactivated user (rejects self-reactivation; preserves password, MFA, lockout, and role) | admin (super_admin) | 404 `admin_user_not_found` · 409 `self_deactivation_forbidden` · 403 `insufficient_permissions` |
 | POST   | `/admin/users/{user_id}/reset-password`      | Reset user password → temp + `must_change_password` | admin (super_admin) | 404 `user_not_found` · 403 `insufficient_permissions` |
 | GET    | `/admin/users/{user_id}/lockout`             | Account lockout status (`LockoutStatusResponse`, incl. `is_permanently_locked`) | admin (super_admin) | 404 `user_not_found` |
-Permanent lock raises `account_permanently_locked` (423) on `POST /auth/login` when an account is at the maximum escalation level.
 | POST   | `/admin/users/{user_id}/lockout/release`     | Release an active lockout (reason required) | admin (super_admin) | 404 `user_not_found` |
 | POST   | `/admin/users/{user_id}/lockout/reset-counter` | Reset the escalation counter (reason required) | admin (super_admin) | 404 `user_not_found` |
 | POST   | `/admin/users/{user_id}/lockout/override`    | Grant a temporary override (duration + reason) | admin (super_admin) | 404 `user_not_found` · 422 `invalid_override_duration` |
 | POST   | `/admin/users/{user_id}/lockout/override/revoke` | Revoke an active override (reason required) | admin (super_admin) | 404 `user_not_found` |
 | POST   | `/admin/students/{student_id}/reset-password`   | Reset linked student-account password (temp once)  | admin | 404 `student_not_found` · 404 `user_not_found` · 409 `student_account_unlinked` |
 | POST   | `/admin/professors/{professor_id}/reset-password` | Reset linked professor-account password (temp once)| admin | 404 `professor_not_found` · 404 `user_not_found` · 409 `professor_account_unlinked` |
+
+Permanent lock raises `account_permanently_locked` (423) on `POST /auth/login`
+when an account is at the maximum escalation level.
 
 **Reset response:** `{ temp_password: string }` — shown once. All resets audited.
 
@@ -1122,8 +1160,8 @@ List professor's active course assignments with program/year badges.
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Role**         | professor                                                                                                                                      |
 | **Response 200** | `{ items: [{ offering_id, course_id, course_code, course_name, program_id, program_code, year_level_id, year_level_label, semester, academic_year, section, is_primary, effective_from, effective_to, units, enrolled_count, schedule_ok, schedule_days, schedule_start_time, schedule_end_time, classroom_name, classroom_lat, classroom_lng, default_present_window_minutes, default_late_window_minutes, default_classroom_radius_meters, session_types, components, next_session_date, next_session_start, next_session_end }], ... }` |
-| **Notes**        | The window and radius defaults are the offering's *own* values; `null` means the offering follows the system default (D93). The effective values a session inherits are on `GET /professor/offerings/{id}/session-plan`. |
-| **Notes**        | `section` is derived (from `students.section` via enrollment), not its own column. `units` comes from `courses.units`; `enrolled_count` is the active-enrollment count (wireframes.md 3.6 cards). `schedule_ok` is False when the configured meetings mismatch the units requirement (D82) — the professor UI badges those rows and disables opening up front; rows with no configured meetings read True. Since D93 the row also carries the configuration a session inherits: the offering's own schedule and classroom, its default windows, its radius override (null = inherit the app setting), its active meetings (`components`), the distinct `session_types`, and `next_session_date` / `next_session_start` / `next_session_end` — the next occurrence of the first meeting, in the institution's local terms (null when no meeting is configured). The authoritative per-offering plan is `GET /professor/offerings/{id}/session-plan`. Since D95 `session_types` is the list of types the offering can open (the same rule as the admin read): the types it configures as active meetings, or `["lecture"]` when it has none. The open form offers exactly those types. |
+| **Notes**        | The window and radius defaults are the offering's *own* values; `null` means the offering follows the system default (D93). The effective values a session inherits are on `GET /professor/offerings/{offering_id}/session-plan`. |
+| **Notes**        | `section` is derived (from `students.section` via enrollment), not its own column. `units` comes from `courses.units`; `enrolled_count` is the active-enrollment count (wireframes.md 3.6 cards). `schedule_ok` is False when the configured meetings mismatch the units requirement (D82) — the professor UI badges those rows and disables opening up front; rows with no configured meetings read True. Since D93 the row also carries the configuration a session inherits: the offering's own schedule and classroom, its default windows, its radius override (null = inherit the app setting), its active meetings (`components`), the distinct `session_types`, and `next_session_date` / `next_session_start` / `next_session_end` — the next occurrence of the first meeting, in the institution's local terms (null when no meeting is configured). The authoritative per-offering plan is `GET /professor/offerings/{offering_id}/session-plan`. Since D95 `session_types` is the list of types the offering can open (the same rule as the admin read): the types it configures as active meetings, or `["lecture"]` when it has none. The open form offers exactly those types. |
 
 ---
 
@@ -1236,8 +1274,8 @@ Revoke excuse (revert to original status).
 |                  |                                    |
 | ---------------- | ---------------------------------- |
 | **Response 200** | `{ reverted_to: original_status }` |
-
 | **Errors**       | 404 `attendance_not_found` · 404 `excuse_not_found` |
+
 #### `POST /professor/sessions/{session_id}/excuse-all-absent`
 
 Bulk excuse all absent students.
@@ -1247,15 +1285,15 @@ Bulk excuse all absent students.
 | **Request**      | `{ reason: string }`                             |
 | **Response 200** | `{ excused_count: int, reason }`                 |
 | **Idempotent**   | Re-running with same session returns same result |
-
 | **Errors**       | 404 `attendance_not_found` · 409 `already_excused` · 422 `excuse_not_eligible` |
+
 #### `GET /professor/excuse-requests`
 
 List excuse requests for professor's courses (filterable).
 
 |                  |                                                 |
 | ---------------- | ----------------------------------------------- |
-| **Query**        | `?status=pending|approved|rejected&search=&course=&section=&initiated_via=quick|prof_with_evidence|request&has_evidence=true|false&original_status=absent|late|rejected|unknown&reviewer=&from=&to=&submitted_from=&submitted_to=&reviewed_from=&reviewed_to=&sort_by=requested_at|reviewed_at|status|student_name|id&sort_dir=asc|desc&page=1&size=20` |
+| **Query**        | `?status=pending\|approved\|rejected&search=&course=&section=&initiated_via=quick\|prof_with_evidence\|request&has_evidence=true\|false&original_status=absent\|late\|rejected\|unknown&reviewer=&from=&to=&submitted_from=&submitted_to=&reviewed_from=&reviewed_to=&sort_by=requested_at\|reviewed_at\|status\|student_name\|id&sort_dir=asc\|desc&page=1&size=20` |
 | **Response 200** | `{ items: [ExcuseRequest], total, page, size }` |
 
 > The date filters (`from`/`to`, `submitted_from`/`submitted_to`, and
@@ -1272,12 +1310,12 @@ Approve or reject an excuse request.
 
 |                  |                               |
 | ---------------- | ----------------------------- |
-| **Request**      | `{ status: "approved"       | "rejected", review_notes?: string }` |
+| **Request**      | `{ status: "approved"       \| "rejected", review_notes?: string }` |
 | **Response 200** | `{ id, status, reviewed_at }` |
+| **Errors**       | 404 `attendance_not_found` · 404 `excuse_not_found` · 409 `already_excused` · 409 `excuse_not_pending` · 422 `excuse_not_eligible` |
 
 ---
 
-| **Errors**       | 404 `attendance_not_found` · 404 `excuse_not_found` · 409 `already_excused` · 409 `excuse_not_pending` · 422 `excuse_not_eligible` |
 ### Attendance
 
 #### `GET /professor/attendance`
@@ -1310,7 +1348,7 @@ Aggregate attendance across all assigned courses.
 
 |                  |                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **Query**        | `?granularity=daily                                                                                                             | weekly | monthly&date_from?&date_to?&session_type=lecture\|lab?` |
+| **Query**        | `?granularity=daily                                                                                                             \| weekly \| monthly&date_from?&date_to?&session_type=lecture\|lab?` |
 | **Response 200** | `{ items: [{ date, total_sessions, total_students, compliance_rate, participation_rate }], avg_compliance, avg_participation }` |
 
 #### `GET /professor/reports/comparison`
@@ -1333,7 +1371,7 @@ Multi-series trend data.
 
 |                  |                                                            |
 | ---------------- | ---------------------------------------------------------- |
-| **Query**        | `?course_ids?&metric=compliance                            | participation&granularity=daily | weekly | monthly&date_from?&date_to?&session_type=lecture\|lab?` |
+| **Query**        | `?course_ids?&metric=compliance                            \| participation&granularity=daily \| weekly \| monthly&date_from?&date_to?&session_type=lecture\|lab?` |
 | **Response 200** | `{ items: [{ date, course_id, course_code, rate }], ... }` |
 
 #### `POST /professor/reports/export`
@@ -1399,8 +1437,8 @@ Submit attendance scan (online or queued for offline sync).
 
 |                  |                                                                                                                                                                                                                                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Request**      | `{ session_id: int, student_number: string, gps?: { lat: number, lng: number, accuracy: number } | null, liveness_evidence: { blink_detected: bool, head_turn_left: bool, head_turn_right: bool, ear_samples: number[], pnp_evidence: object }, live_face_embedding?: string | null, live_face_image?: string | null, scanned_at: ISO-8601 }` (at least one of `live_face_embedding` / `live_face_image` required) |
-| **Response 200** | `{ id, status: "present" | "late" | "pending" | "rejected", scanned_at, expires_at, attendance_attempt_limit, attempts_used, attempts_remaining }` |
+| **Request**      | `{ session_id: int, student_number: string, gps?: { lat: number, lng: number, accuracy: number } \| null, liveness_evidence: { blink_detected: bool, head_turn_left: bool, head_turn_right: bool, ear_samples: number[], pnp_evidence: object }, live_face_embedding?: string \| null, live_face_image?: string \| null, scanned_at: ISO-8601 }` (at least one of `live_face_embedding` / `live_face_image` required) |
+| **Response 200** | `{ id, status: "present" \| "late" \| "pending" \| "rejected", scanned_at, expires_at, attendance_attempt_limit, attempts_used, attempts_remaining }` |
 | **Errors**       | 409 `duplicate_scan` · 409 `attendance_attempt_limit_reached` · 403 `outside_geofence` · 403 `liveness_failed` · 403 `face_mismatch` · 403 `face_not_enrolled` · 400 `stub_embedding` · 403 `not_enrolled` · 403 `student_number_mismatch` · 410 `session_expired` · 422 `session_not_started` · 404 `student_not_found` · 422 `gps_accuracy_too_low` |
 | **Notes**        | `student_number` maps `students.student_id` and **must match the authenticated account** (case-insensitive); a body naming a different student is refused with 403 `student_number_mismatch` rather than honoured — the student is resolved from the bearer token, never from the body. `gps` is kept as a nested input object but stored flat as `gps_lat`/`gps_lng`; `accuracy` is folded into `liveness_evidence`. `scanned_at` maps `attendance_records.timestamp`; response `status` maps `validation_status`. `scanned_via` (recorded on `attendance_records`): defaults to `"qr_camera"` because the SPA does not send this field; the schema accepts `"manual_code"`, but no current client sets it. **Attempt metadata (ADR-092):** the 200 body carries the authoritative post-operation attempt state — `attendance_attempt_limit` is the per-session cap (0 = unlimited), `attempts_used` is the raw durable-counter value after this request (can **exceed** the limit because blocked retries keep incrementing), and `attempts_remaining = max(0, limit − used)` is `null` when unlimited. This applies to every 200 status, including `"rejected"` (an outside-the-window submission still consumes an attempt while remaining retakeable). Errors raised **after** the durable increment (face/geofence/liveness/accuracy/persist failures and the exhaustion 409) carry `detail.details = { attempt_limit, attempts_used, attempts_remaining, attempt_consumed: true }`; errors raised **before** the increment (session/expiry/student-number mismatch/not-enrolled/duplicate/rate-limit/422) carry no `details` key — absence means nothing was consumed by this request. The human-readable message may still carry a legacy `"(N attempts remaining)"` suffix; it is presentation, not contract. |
 | **Idempotency**  | `X-Idempotency-Key` (≤64 chars). A repeat within 15 minutes returns the first `ScanResponse` instead of 409. The cache key is `user_id:session_id:key` and is process-local, so a repeated key from another student never collides and a key does not survive a restart or expire the window. |
@@ -1431,8 +1469,8 @@ captured. **Never writes attendance.**
 | **Query**        | `?program_id?&year_level_id?&semester?&course_id?&status?&date_from?&date_to?&sort_by?&sort_dir?&page=1&size=20`                                                                                                                                          |
 | **Response 200** | `{ items: [{ id, session_id, course_code, course_name, status, original_status?, excuse_reason?, scanned_at, scanned_via }], total, page, size, summary: { compliance_rate, participation_rate, counts: { present, late, absent, excused, rejected } } }` |
 | **Notes**        | `course_id`/`date_from`/`date_to` match the 2.7 filters; `sort_by` accepts `date`/`course`/`section`/`status`/`time`. |
-
 | **Errors**       | 404 `student_not_found` |
+
 #### `GET /student/attendance/history/export`
 
 CSV export of the filtered history — **all rows** (not just the page). Same filters
@@ -1441,10 +1479,10 @@ as the list endpoint.
 |                  |                       |
 | ---------------- | --------------------- |
 | **Response 200** | CSV file download     |
+| **Errors**       | 404 `student_not_found` |
 
 ---
 
-| **Errors**       | 404 `student_not_found` |
 ### Schedule
 
 #### `GET /student/schedule`
@@ -1452,10 +1490,10 @@ as the list endpoint.
 |                  |                                                                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Response 200** | `{ offerings: [{ offering_id, course_id, course_code, course_name, program_code, year_level_label, semester, schedule_days, schedule_start_time, schedule_end_time, classroom_name, professor_name }] }` |
+| **Errors**       | 404 `student_not_found` |
 
 ---
 
-| **Errors**       | 404 `student_not_found` |
 ### Excuses
 
 #### `POST /student/excuse-requests`
@@ -1474,17 +1512,17 @@ Submit an excuse request with evidence.
 | ---------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Query**        | `?page=1&size=20`                                                                                              |
 | **Response 200** | `{ items: [{ id, session_id, status, reason, requested_at, reviewed_by?, reviewed_at?, review_notes? }], ... }` |
-
 | **Errors**       | 404 `student_not_found` |
+
 #### `GET /student/excuse-requests/{rid}`
 
 |                  |                            |
 | ---------------- | -------------------------- |
 | **Response 200** | Full excuse request detail |
+| **Errors**       | 404 `student_not_found` · 404 `excuse_not_found` |
 
 ---
 
-| **Errors**       | 404 `student_not_found` · 404 `excuse_not_found` |
 ### Face Embedding
 
 #### `GET /student/me/face-embedding`
@@ -1496,10 +1534,10 @@ Pull face embedding (version-gated, D29).
 | **Query**        | `?current_version=0`                                                                                               |
 | **Response 200** | `{ version: int, embedding: string (base64-encoded FACEEMB1 blob; not encrypted) }` — only if `current_version < server_version` |
 | **Response 204** | No content (version matches, no update needed)                                                                     |
+| **Errors**       | 404 `face_embedding_not_found` · 404 `student_not_found` |
 
 ---
 
-| **Errors**       | 404 `face_embedding_not_found` · 404 `student_not_found` |
 ### Profile & Settings
 
 #### `GET /student/profile`
@@ -1511,15 +1549,19 @@ Read-only identity fields.
 | **Response 200** | `{ student_number, first_name, middle_name, last_name, email, program_id, year_level_id, program_code, year_level_label, section, is_active, face_enrolled: bool, created_at, scan_count, face_enrolled_at?, face_embedding_version }` |
 | **Notes**        | Also carries `student_id` alongside `student_number` — the same `students.student_id` column under the name the admin roster rows use (:615/:634). Both spellings are emitted on this response and on `GET /admin/students/{student_id}` so either client reads the name it expects. |
 | **Notes**        | `created_at` (Account date) + `scan_count` + face-enrollment meta feed wireframes.md 2.10 ("Account: Jun 2026 · Scans: 42", "Enrolled (vN)"). |
-
 | **Errors**       | 404 `student_not_found` |
+
 #### `PATCH /student/profile/password`
 
 Same contract as professor password change.
 
+|                  |                                  |
+| ---------------- | -------------------------------- |
+| **Response 200** | `{ message: "Password updated" }` |
+| **Errors**       | 404 `student_not_found`          |
+
 ---
 
-| **Errors**       | 404 `student_not_found` |
 ## Dashboard Summaries
 
 One-call stat summaries for the three dashboards (wireframes.md 2.1/3.1/4.1). Each is
@@ -1532,8 +1574,8 @@ and primary lists without composing several calls.
 | ---------------- | --------------------------------------------------------------------------------------------------- |
 | **Role**         | student                                                                                             |
 | **Response 200** | `{ compliance_rate, scans_today, total_scans, today_schedule: [...], recent_activity: [...] }`      |
-
 | **Errors**       | 404 `student_not_found` |
+
 #### `GET /professor/dashboard`
 
 |                  |                                                                                     |

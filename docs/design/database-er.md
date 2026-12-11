@@ -7,7 +7,7 @@
 > Later additions — `audit_logs` (`f4a9c2b7d103`, Phase 8.5),
 > `app_settings` (`e7f8a9b0c1d2`, Phase 12.0), `student_risk_scores_staging`
 > (`d4e5f6a7b8c9`), `offering_components` (D77, migration
-> `e8f9a0b1c2d3`), and `attendance_attempt_counters` (`55d6238fab9f`) — bring the
+> `e8f9a0b1c2d3`), and `attendance_attempt_counters` (`150e539828ad`) — bring the
 > target documented below to **22 tables / 239 columns**.
 >
 > `audit_logs` is written by `shared/audit.record_audit` from every sensitive mutation
@@ -588,8 +588,8 @@ erDiagram
 | ------------------- | ----------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `users`             | `‖──○{`     | `otp_codes`           | one user receives many OTP codes _(or email-only before account exists)_                                        |
 | `professors`        | `‖──○{`     | `sessions`            | one professor opens many                                                                                         |
-| `users`             | `‖──○       | `                     | `students`                                                                                                      | one user claims zero-or-one student _(set at registration)_   |
-| `users`             | `‖──○       | `                     | `professors`                                                                                                    | one user claims zero-or-one professor _(set at registration)_ |
+| `users`             | `‖──○\|`    | `students`            | one user claims zero-or-one student _(set at registration)_                                                     |
+| `users`             | `‖──○\|`    | `professors`          | one user claims zero-or-one professor _(set at registration)_                                                   |
 | `users`             | `‖──○{`     | `excuse_requests`     | one user reviews many (as `reviewed_by`)                                                                       |
 | `users`             | `‖──○{`     | `audit_logs`          | one user performs many recorded mutations (`performed_by` is NULL for system writes)                              |
 | `programs`          | `‖──○{`     | `year_levels`         | one program owns many year levels (CASCADE)                                                                     |

@@ -17,7 +17,7 @@
 
 ## 1. Spoof-Attempt Spike
 
-**Trigger:** Monitoring detects elevated rejection rates for liveness (`liveness_failed`) or duplicate scan attempts within a short window. `face_mismatch` can only come from a non-standard client; the shipped app sends `1.0` and never triggers it.
+**Trigger:** Monitoring detects elevated rejection rates for liveness (`liveness_failed`), face matching (`face_mismatch`), or duplicate scan attempts within a short window. A `face_mismatch` spike can be a genuine quality/enrollment problem (poor lighting, changed appearance, stale enrollment), not only a modified client.
 
 ### Severity Assessment
 
@@ -267,17 +267,26 @@ LIMIT 3;
 LATEST=$(ls -t ./backups/*.enc 2>/dev/null | head -1)
 echo "Latest backup: $LATEST"
 
-# S3 (objects stored as $BACKUP_S3_PREFIX/<timestamp>/backup.sql.gz.enc)
-aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/ --recursive | sort | tail -5
+# S3 (flat keys: $BACKUP_S3_PREFIX/backup_YYYYmmdd_HHMMSS.sql.gz.enc)
+aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/ | sort | tail -5
+LATEST_KEY=$(aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/ \
+  | sort | tail -1 | awk '{print $4}')
+aws s3 cp "s3://$BACKUP_S3_BUCKET/$LATEST_KEY" ./restore/
+LATEST="./restore/$(basename "$LATEST_KEY")"
 ```
 
 #### Step 3: Verify Integrity
 
 ```bash
-# Check sha256 sidecar
-sha256sum -c ${LATEST%.enc}.sha256
+# Local backend: the sidecar is the blob name plus .sha256.
+# S3 stores no sidecar — compare with backup_log.sha256 instead.
+sha256sum -c "${LATEST}.sha256"
 # Expected: backup_*.sql.gz.enc: OK
 ```
+
+> Known code defect: OpenSSL 3.x rejects `enc -aes-256-gcm`, so a backup
+> produced on that toolchain fails before reaching this step — see
+> `docs/deployment/backup-strategy.md`.
 
 #### Step 4: Decrypt
 
