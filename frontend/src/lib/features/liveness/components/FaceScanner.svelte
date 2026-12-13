@@ -938,7 +938,7 @@
 	{/if}
 	{#if error}
 		<p class="error" role="alert">{error}</p>
-		<button class="retry-btn" type="button" onclick={retry}>Try again</button>
+		<button class="btn btn-primary retry-btn" type="button" onclick={retry}>Try again</button>
 	{/if}
 </div>
 
@@ -1197,36 +1197,6 @@
 	.retry-btn {
 		display: block;
 		margin: 0.75rem auto 0;
-		padding: 0.625rem 1.25rem;
-		border-radius: 8px;
-		border: 1px solid var(--brand);
-		background: var(--brand);
-		color: var(--on-brand);
-		font: inherit;
-		font-size: 0.875rem;
-		font-weight: 600;
-		cursor: pointer;
-		transition: background 0.15s ease, transform 0.15s ease, opacity 0.15s ease;
-	}
-
-	.retry-btn:hover {
-		background: var(--brand-hover, var(--brand));
-		transform: translateY(-1px);
-	}
-
-	.retry-btn:active {
-		transform: translateY(0);
-	}
-
-	.retry-btn:focus-visible {
-		outline: 2px solid var(--accent, var(--brand));
-		outline-offset: 2px;
-	}
-
-	.retry-btn:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-		transform: none;
 	}
 
 	/* Status-tinted hint backgrounds so progress reads without color alone

@@ -334,29 +334,31 @@ Four-step flow. Each step advances after verification.
 
 ```
 ┌──────────┬──────────────────────────────────────────────────────┐
-│ ☰        │  Hi, John! 👋                          🔔           │
+│ ☰        │  Welcome, John!                        🔔           │
 │          │──────────────────────────────────────────────────────│
-│ 📷 Scan  │  ┌──────┐  ┌──────┐  ┌────────┐                      │
-│ 📅 Hist  │  │ 85%  │  │  3   │  │   42   │                      │
-│ 📋 Sched │  │Rate  │  │Today │  │ Total  │                      │
-│ 👤 Prof  │  └──────┘  └──────┘  └────────┘                      │
+│ 📷 Scan  │  ┌──────────────────────────────────────────────┐     │
+│ 📅 Hist  │  │              85% Attendance Rate             │     │
+│ 📋 Sched │  └──────────────────────────────────────────────┘     │
+│ 👤 Prof  │  ┌──────────────┐  ┌──────────────┐                  │
+│          │  │      3       │  │      42      │                  │
+│          │  │ Scans today  │  │ Total scans  │                  │
+│          │  └──────────────┘  └──────────────┘                  │
 │          │                                                      │
 │          │  ┌─────────────────────────────────────────────┐     │
-│          │  │         📷  Scan QR Attendance              │     │
+│          │  │         📷  Scan QR Attendance              │      │
 │          │  └─────────────────────────────────────────────┘     │
 │          │                                                      │
 │          │  ──── Today's Schedule ────                          │
-│          │  🟢 CS101 — Software Eng  · 9:00 ✅ Scanned          │
-│          │  🟡 MATH202 — Calculus 2  · 11:00 ⏳ Pending         │
-│          │  🔴 PHYS101 — Physics 1   · 1:00  ❌ Missed          │
-│          │                                                      │
-│          │  ──── Recent Activity ────                           │
-│          │  ✅ CS101 — 9:02 AM (Just now)                       │
-│          │  ⏳ MATH202 — Pending sync                           │
-│          │  📅 PHYS101 — Scheduled 1:00 PM                      │
+│          │  CS101 — Software Eng  · 9:00–10:30  [Completed]     │
+│          │  MATH202 — Calculus 2  · 11:00–12:30 [In progress]   │
+│          │  PHYS101 — Physics 1   · 1:00–2:30   [Upcoming]      │
 │          └──────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+> **Today's Schedule** is filtered by the institution's weekday and sorted by
+> start time; the Upcoming / In progress / Completed badges use
+> `INSTITUTION_TIMEZONE`.
 
 ### 2.2 QR Scanner — `/student/scan`
 
@@ -735,12 +737,6 @@ Four-step flow. Each step advances after verification.
 │          │  Status: ✅ Enrolled (3 photos, v2)                  │
 │          │  Enrolled: Jul 15, 2026                              │
 │          │                                                      │
-│          │  ──── My QR ────                                     │
-│          │  ┌──────────┐                                        │
-│          │  │ ░▓▒▓░▒  │  24-2111                                │
-│          │  │ ▒▒░▓▓▒░ │  (student number QR)                    │
-│          │  └──────────┘                                        │
-│          │                                                      │
 │          │  ┌──────────────────────────────────────────┐        │
 │          │  │  Changes handled by Admin                │        │
 │          │  └──────────────────────────────────────────┘        │
@@ -753,8 +749,8 @@ Four-step flow. Each step advances after verification.
 > **Read-only profile** (D32): all identity fields are admin-managed.
 > No edit button — note says \"Changes handled by Admin.\"
 > **Face enrollment status** (D28): shows enrolled/not enrolled with
-> enrollment date. **QR tile** shows the student number QR (D19); it is a
-> display-only profile tile and is never scanned during attendance.
+> enrollment date. Identity comes from the signed-in account; the legacy
+> display-only student-ID QR tile was removed.
 
 ### 2.11 Student Settings — `/student/settings`
 
@@ -769,10 +765,6 @@ Four-step flow. Each step advances after verification.
 │          │  Push notifications         [●─────────────────○]    │
 │          │  Email notifications        [○─────────────────●]    │
 │          │                                                      │
-│          │  ──── Privacy ────                                   │
-│          │  Share GPS for attendance   [●─────────────────○]    │
-│          │  Enable camera scanning     [●─────────────────○]    │
-│          │                                                      │
 │          │  ──── Security ────                                  │
 │          │  [Change Password]                                   │
 │          │  Password policy: 8+ chars, 1 upper, 1 lower,        │
@@ -785,17 +777,14 @@ Four-step flow. Each step advances after verification.
 │          │  ──── Security Question ────                         │
 │          │  [Set Security Question]                             │
 │          │                                                      │
-│          │  ──── Face Enrollment ────                           │
-│          │  Status: ✅ Enrolled (contact admin to re-enroll)    │
-│          │                                                      │
-│          │  App version: 1.0.0                                  │
+│          │  App version: 1.9.1                                  │
 │          └──────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-> **No Delete Account** — removed per plan. Face enrollment status line
-> added (D28). Security section includes Change Password, MFA setup,
-> Security Question.
+> **No Delete Account** — removed per plan. Face enrollment status lives on
+> the Profile page (D28), not Settings. Security section includes Change
+> Password, MFA setup, Security Question.
 
 ---
 
@@ -1209,15 +1198,14 @@ duration_minutes, scheduled_end_time)`.
 │            │  ──── Security Question ────                       │
 │            │  [Set Security Question]                           │
 │            │                                                    │
-│            │  App version: 1.0.0                                │
+│            │  App version: 1.9.1                                │
 │            └────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```
 
 > **Settings** (D32): security (Change Password with policy hint, MFA
 > setup, Security Question) plus device-local preferences — Appearance
-> (Light/Dark theme), Notifications, and Privacy toggles. Identity stays
-> admin-managed.
+> (Light/Dark theme) and Notifications. Identity stays admin-managed.
 
 ---
 

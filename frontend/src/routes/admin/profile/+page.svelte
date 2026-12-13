@@ -19,6 +19,7 @@
 	} from '$lib/features/settings/service';
 	import { applyTheme, setTheme as persistTheme } from '$lib/features/settings/theme';
 	import type { MeResponse } from '$lib/shared/types';
+	import { APP_VERSION } from '$lib/shared/constants/app';
 	import { Routes } from '$lib/shared/constants/routes';
 	import { evaluatePassword, isPasswordStrong } from '$lib/shared/utils/password';
 
@@ -332,7 +333,7 @@
 			{/if}
 		</section>
 
-		<p class="meta muted">App version: 1.0.0</p>
+		<p class="meta muted">App version: {APP_VERSION}</p>
 	{/if}
 </div>
 

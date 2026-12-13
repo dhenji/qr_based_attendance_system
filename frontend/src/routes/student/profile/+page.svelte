@@ -24,37 +24,6 @@
 
 	const student = $derived(studentState.student);
 
-	// My QR is generated on-device from the student number (no backend QR
-	// route exists). Dynamic import keeps it client-side; failures fall back
-	// to the number below rather than a broken image.
-	let qrDataUrl = $state<string | null>(null);
-	let qrFailed = $state(false);
-
-	$effect(() => {
-		const code = student?.studentNumber?.trim() ?? '';
-		if (!code) {
-			qrDataUrl = null;
-			qrFailed = false;
-			return;
-		}
-		let cancelled = false;
-		qrFailed = false;
-		void import('qrcode')
-			.then(({ default: QRCode }) => QRCode.toDataURL(code, { margin: 1, width: 256 }))
-			.then((url) => {
-				if (!cancelled) qrDataUrl = url;
-			})
-			.catch(() => {
-				if (!cancelled) {
-					qrDataUrl = null;
-					qrFailed = true;
-				}
-			});
-		return () => {
-			cancelled = true;
-		};
-	});
-
 	const fullName = $derived(
 		student
 			? [student.firstName, student.middleName, student.lastName].filter(Boolean).join(' ')
@@ -120,23 +89,6 @@
 			<p class="muted">Enrolled: {student.faceEnrolledAt ? formatDate(student.faceEnrolledAt) : '—'}</p>
 			{#if student.faceEnrolled}
 				<p class="muted">Offline-ready: {faceCacheLabel}</p>
-			{/if}
-		</section>
-
-		<section class="card">
-			<h2 class="section-title">My QR</h2>
-			<div class="qr-tile">
-				{#if qrDataUrl}
-					<img class="qr-code" src={qrDataUrl} alt="QR code for {student.studentNumber}" width="128" height="128" />
-				{:else}
-					<div class="qr-placeholder">QR</div>
-				{/if}
-				<div class="qr-label">{student.studentNumber}</div>
-			</div>
-			{#if qrFailed}
-				<p class="muted qr-note">Could not render the QR code — show your student number above instead.</p>
-			{:else}
-				<p class="muted qr-note">Generated on this device from your student number.</p>
 			{/if}
 		</section>
 
@@ -249,44 +201,6 @@
 	.badge.ok {
 		background: var(--success-bg);
 		color: var(--success);
-	}
-
-	.qr-tile {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.5rem;
-		margin-bottom: 0.75rem;
-	}
-
-	.qr-placeholder {
-		width: 128px;
-		height: 128px;
-		border: 2px dashed var(--border-strong);
-		border-radius: 8px;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-color: var(--text-muted);
-		font-weight: 700;
-	}
-
-	.qr-code {
-		width: 128px;
-		height: 128px;
-		border-radius: 8px;
-		image-rendering: pixelated;
-	}
-
-	.qr-label {
-		font-family: 'JetBrains Mono', monospace;
-		font-size: 0.9375rem;
-		font-weight: 700;
-		color: var(--text);
-	}
-
-	.qr-note {
-		text-align: center;
 	}
 
 	.admin-note {

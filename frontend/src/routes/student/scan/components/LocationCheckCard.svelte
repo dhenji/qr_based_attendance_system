@@ -46,7 +46,7 @@
 
 <div class="page">
 	<div class="page-header">
-		<button class="back-btn" onclick={onBack} disabled={submitting}>
+		<button class="btn btn-ghost" onclick={onBack} disabled={submitting}>
 			← <span>Back</span>
 		</button>
 		<h1>Location Check</h1>
@@ -93,14 +93,14 @@
 		{/if}
 		<div class="camera-actions" style="margin-top: 1.25rem;">
 			{#if locatingGps}
-				<button class="btn-secondary" onclick={onCancel}>Cancel</button>
+				<button class="btn btn-secondary" onclick={onCancel}>Cancel</button>
 			{/if}
 			{#if !locationAccepted}
-				<button class="btn-secondary" disabled={locatingGps} onclick={onRetry}>
+				<button class="btn btn-secondary" disabled={locatingGps} onclick={onRetry}>
 					{locatingGps ? 'Locating…' : 'Retry Location'}
 				</button>
 			{/if}
-			<button class="btn-primary" disabled={!locationAccepted} onclick={onContinue}>
+			<button class="btn btn-primary" disabled={!locationAccepted} onclick={onContinue}>
 				Continue
 			</button>
 		</div>
@@ -122,24 +122,6 @@
 		align-items: center;
 		gap: 0.75rem;
 		margin-bottom: 1.5rem;
-	}
-
-	.back-btn {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		background: none;
-		border: none;
-		cursor: pointer;
-		color: var(--accent);
-		font-weight: 600;
-		font-size: 0.875rem;
-		font-family: inherit;
-		padding: 0;
-	}
-
-	.back-btn:hover {
-		text-decoration: underline;
 	}
 
 	h1 {
@@ -165,34 +147,6 @@
 		font-weight: 700;
 		color: var(--text);
 		margin: 0 0 1rem;
-	}
-
-	/* Intentional scan-action size: the shared variants supply the colors. */
-	.btn-primary,
-	.btn-secondary {
-		padding: 0.625rem 1.125rem;
-		font-size: 0.9375rem;
-	}
-
-	.btn-primary {
-		box-shadow: 0 4px 14px rgba(30, 58, 95, 0.28);
-	}
-
-	/* Intentional lift variant; the shared .btn-primary supplies the colors. */
-	.btn-primary:hover:not(:disabled) {
-		transform: translateY(-1px);
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.55;
-		cursor: not-allowed;
-		box-shadow: none;
-		transform: none;
-	}
-
-	.btn-secondary:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
 	}
 
 	.camera-actions {

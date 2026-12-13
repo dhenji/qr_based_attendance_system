@@ -217,6 +217,27 @@ export const dayLabels = (days: string): string[] => {
 	return DAY_OPTIONS.filter((day) => wanted.has(day.code)).map((day) => day.label);
 };
 
+// Whether a `schedule_days` string includes the day `jsWeekday` names, where
+// `jsWeekday` is JavaScript's `Date#getDay()` (0 = Sunday). Mirrors the backend
+// rule `student/service.py::_meets_on` / `shared/schedule.py::DAY_WEEKDAYS`:
+// `T` is Tuesday and `H` is Thursday, `S` is Saturday and `U` is Sunday.
+// Unknown letters and out-of-range weekdays match nothing.
+const JS_DAY_LETTERS: Record<number, string> = {
+	0: 'U',
+	1: 'M',
+	2: 'T',
+	3: 'W',
+	4: 'H',
+	5: 'F',
+	6: 'S'
+};
+
+export const meetsOn = (days: string | null | undefined, jsWeekday: number): boolean => {
+	const letter = JS_DAY_LETTERS[jsWeekday];
+	if (letter === undefined) return false;
+	return (days ?? '').trim().toUpperCase().includes(letter);
+};
+
 // Institution wall clock ("09:00:00") -> a readable 12-hour clock ("9:00 AM").
 // Class times are naive wall clock in `INSTITUTION_TIMEZONE`, not instants,
 // so they are formatted and never converted. An unparsable value is returned

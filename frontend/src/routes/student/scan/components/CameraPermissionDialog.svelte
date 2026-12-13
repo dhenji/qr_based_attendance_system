@@ -26,7 +26,7 @@
 		>
 			<h3 id="scan-permission-title" class="modal-title">Allow Access</h3>
 			<p class="modal-desc">Camera is needed for QR scanning and the face liveness check.</p>
-			<button class="btn-primary allow-btn" onclick={onAllow}>Allow Camera</button>
+			<button class="btn btn-primary allow-btn" onclick={onAllow}>Allow Camera</button>
 			<button class="modal-link" onclick={onDecline}>No thanks, enter manually</button>
 		</div>
 	</div>
@@ -66,18 +66,6 @@
 		color: var(--text-muted);
 		font-size: 0.875rem;
 		margin-bottom: 1.5rem;
-	}
-
-	/* Intentional scan-action size: the shared variant supplies the colors. */
-	.btn-primary {
-		padding: 0.625rem 1.125rem;
-		font-size: 0.9375rem;
-		box-shadow: 0 4px 14px rgba(30, 58, 95, 0.28);
-	}
-
-	/* Intentional lift variant; the shared .btn-primary supplies the colors. */
-	.btn-primary:hover:not(:disabled) {
-		transform: translateY(-1px);
 	}
 
 	.allow-btn {

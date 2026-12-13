@@ -1,11 +1,10 @@
 // features/student/store.svelte.ts
 // Student dashboard + scan state using Svelte 5 runes ($state object store)
 
-import type { LivenessEvidence, ScheduledClass, Student, StudentDashboardResponse } from '$lib/shared/types';
+import type { LivenessEvidence, Student, StudentDashboardResponse } from '$lib/shared/types';
 import {
 	getProfile,
 	updateProfile,
-	getSchedule,
 	getSessionHistory,
 	getDashboard,
 	submitScan,
@@ -48,12 +47,12 @@ const EMPTY_DASHBOARD: StudentDashboardResponse = {
 };
 
 // Student state
-// Profile + dashboard + schedule + session history in one reactive object.
-// Renders the dashboard and backs the scan flow.
+// Profile + dashboard + session history in one reactive object.
+// Renders the dashboard and backs the scan flow. The weekly schedule is not
+// stored here: only `/student/schedule` renders it, and it fetches its own.
 export const studentState = $state({
 	student: null as Student | null,
 	dashboard: { ...EMPTY_DASHBOARD } as StudentDashboardResponse,
-	courses: [] as ScheduledClass[],
 	history: [] as SessionHistoryItem[],
 	loading: false,
 	error: null as string | null,
@@ -81,10 +80,10 @@ const toMessage = (e: unknown, fallback: string) =>
 	e instanceof Error && e.message ? e.message : fallback;
 
 // init
-// One-shot bootstrap: loads the profile, dashboard summary, schedule, and
-// history into state. Each leg is independent — a single failure never blanks
-// the page. Profile falls back to GET /auth/me; dashboard falls back to
-// EMPTY_DASHBOARD. studentState.error is set only when every leg fails.
+// One-shot bootstrap: loads the profile, dashboard summary, and history into
+// state. Each leg is independent — a single failure never blanks the page.
+// Profile falls back to GET /auth/me; dashboard falls back to EMPTY_DASHBOARD.
+// studentState.error is set only when every leg fails.
 export const initStudent = async (): Promise<void> => {
 	studentState.loading = true;
 	studentState.error = null;
@@ -142,13 +141,6 @@ export const initStudent = async (): Promise<void> => {
 		}
 
 		try {
-			studentState.courses = await getSchedule();
-		} catch {
-			failures += 1;
-			studentState.courses = [];
-		}
-
-		try {
 			const res = await getSessionHistory({ page: 1, size: 20 });
 			studentState.history = res.items.map(toStoreItem);
 		} catch {
@@ -156,7 +148,7 @@ export const initStudent = async (): Promise<void> => {
 			studentState.history = [];
 		}
 
-		if (failures >= 4 && !studentState.student) {
+		if (failures >= 3 && !studentState.student) {
 			studentState.error = 'Failed to load student data';
 		}
 	} catch (e: unknown) {
@@ -215,12 +207,11 @@ export const doSubmitScan = async (scanData: {
 };
 
 // resetStudentState
-// Logout hygiene (doLogout): clear profile, dashboard, schedule, and history
-// between logins on shared devices — the next login re-inits its own data.
+// Logout hygiene (doLogout): clear profile, dashboard, and history between
+// logins on shared devices — the next login re-inits its own data.
 export const resetStudentState = (): void => {
 	studentState.student = null;
 	studentState.dashboard = { ...EMPTY_DASHBOARD };
-	studentState.courses = [];
 	studentState.history = [];
 	studentState.loading = false;
 	studentState.error = null;

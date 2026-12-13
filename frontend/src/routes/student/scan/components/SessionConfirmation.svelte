@@ -34,7 +34,7 @@
 
 <div class="page">
 	<div class="page-header">
-		<button class="back-btn" onclick={onBack} disabled={verifying}>
+		<button class="btn btn-ghost" onclick={onBack} disabled={verifying}>
 			← <span>Back</span>
 		</button>
 		<h1>Session Confirmation</h1>
@@ -133,10 +133,10 @@
 			</div>
 
 			<div class="camera-actions" style="margin-top: 1.25rem;">
-				<button class="btn-secondary" disabled={checkingId || !idNumber} onclick={onConfirm}>
+				<button class="btn btn-primary" disabled={checkingId || !idNumber} onclick={onConfirm}>
 					{checkingId ? 'Checking…' : 'Confirm'}
 				</button>
-				<button class="btn-secondary" onclick={onBack} disabled={verifying}>Cancel</button>
+				<button class="btn btn-secondary" onclick={onBack} disabled={verifying}>Cancel</button>
 			</div>
 
 			{#if retakeMode}
@@ -166,24 +166,6 @@
 		margin-bottom: 1.5rem;
 	}
 
-	.back-btn {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		background: none;
-		border: none;
-		cursor: pointer;
-		color: var(--accent);
-		font-weight: 600;
-		font-size: 0.875rem;
-		font-family: inherit;
-		padding: 0;
-	}
-
-	.back-btn:hover {
-		text-decoration: underline;
-	}
-
 	h1 {
 		font-family: 'DM Sans', system-ui, sans-serif;
 		font-size: 1.375rem;
@@ -207,17 +189,6 @@
 		font-weight: 700;
 		color: var(--text);
 		margin: 0 0 1rem;
-	}
-
-	/* Intentional scan-action size: the shared variants supply the colors. */
-	.btn-secondary {
-		padding: 0.625rem 1.125rem;
-		font-size: 0.9375rem;
-	}
-
-	.btn-secondary:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
 	}
 
 	.camera-actions {

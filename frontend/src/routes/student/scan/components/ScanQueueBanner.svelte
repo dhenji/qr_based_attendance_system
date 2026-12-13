@@ -45,7 +45,7 @@
 			<span class="offline-count">{pendingCount} pending</span>
 		{/if}
 		{#if !offline && pendingCount > 0 && !mockMode}
-			<button class="banner-retry" onclick={onFlush} disabled={flushing}>
+			<button class="btn btn-ghost btn-sm" onclick={onFlush} disabled={flushing}>
 				{flushing ? 'Syncing…' : 'Retry now'}
 			</button>
 		{/if}
@@ -58,8 +58,8 @@
 			<p class="rejected-row">
 				<span>{item.payload.sessionCode} · {rejectedMessage(item.lastError)}</span>
 				<span class="rejected-actions">
-					<button class="banner-retry" onclick={() => onRetry(item.id)}>Retry</button>
-					<button class="banner-retry" onclick={() => onDiscard(item.id)}>Discard</button>
+					<button class="btn btn-ghost btn-sm" onclick={() => onRetry(item.id)}>Retry</button>
+					<button class="btn btn-ghost btn-sm" onclick={() => onDiscard(item.id)}>Discard</button>
 				</span>
 			</p>
 		{/each}
@@ -83,23 +83,6 @@
 	.offline-count {
 		margin-left: auto;
 		font-weight: 700;
-	}
-
-	.banner-retry {
-		background: var(--bg-card);
-		border: 1px solid var(--warning-bg);
-		border-radius: 6px;
-		padding: 0.25rem 0.625rem;
-		font-family: inherit;
-		font-size: 0.8125rem;
-		font-weight: 600;
-		color: var(--warning-text);
-		cursor: pointer;
-	}
-
-	.banner-retry:disabled {
-		opacity: 0.6;
-		cursor: wait;
 	}
 
 	.rejected-card {
@@ -127,10 +110,5 @@
 		display: flex;
 		gap: 0.375rem;
 		flex-shrink: 0;
-	}
-
-	.rejected-actions .banner-retry {
-		border-color: var(--danger-bg);
-		color: var(--danger-strong);
 	}
 </style>

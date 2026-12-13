@@ -18,6 +18,8 @@ from typing import Any
 
 import httpx
 
+from core.version import APP_VERSION
+
 from main import app
 
 EXCUSE_LIST_PATH = "/api/professor/excuse-requests"
@@ -47,6 +49,12 @@ async def test_openapi_json_is_served() -> None:
     response = await _get_openapi()
 
     assert response.status_code == 200, response.text
+
+
+async def test_openapi_reports_the_app_version() -> None:
+    schema: dict[str, Any] = (await _get_openapi()).json()
+
+    assert schema["info"]["version"] == APP_VERSION
 
 
 async def test_excuse_date_filters_are_typed_datetimes() -> None:

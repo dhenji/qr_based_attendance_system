@@ -13,6 +13,16 @@
 	import DashboardStats from '$lib/features/student/components/DashboardStats.svelte';
 	import { Routes } from '$lib/shared/constants/routes';
 	import { formatLocalDateTime } from '$lib/shared/utils/format';
+	import { formatWallClock } from '$lib/shared/utils/schedule';
+	import type { TodayScheduleStatus } from '$lib/shared/types';
+
+	// `today_schedule` is already filtered to the institution's weekday and
+	// sorted by start time; the page only labels each row.
+	const STATUS_LABELS: Record<TodayScheduleStatus, string> = {
+		upcoming: 'Upcoming',
+		in_progress: 'In progress',
+		completed: 'Completed',
+	};
 
 	onMount(() => {
 		initStudent();
@@ -70,23 +80,25 @@
 				<Skeleton height={14} width="72%" />
 				<Skeleton height={14} width="48%" />
 			</div>
-		{:else if studentState.courses.length > 0}
+		{:else if studentState.dashboard.today_schedule.length > 0}
 			<ul>
-				{#each studentState.courses as course}
+				{#each studentState.dashboard.today_schedule as entry (entry.offering_id)}
 					<li>
-						<strong class="mono-data">{course.courseCode}</strong> — {course.courseName}
-						<span class="muted mono-data">
-							({course.scheduleDays} {course.scheduleStartTime}–{course.scheduleEndTime})
-						</span>
+						<div class="class-info">
+							<strong class="mono-data">{entry.course_code}</strong> — {entry.course_name}
+							<span class="muted mono-data">
+								{formatWallClock(entry.schedule_start_time)}–{formatWallClock(entry.schedule_end_time)}
+							</span>
+							{#if entry.classroom_name}
+								<span class="muted">{entry.classroom_name}</span>
+							{/if}
+						</div>
+						<span class="status-badge {entry.status}">{STATUS_LABELS[entry.status]}</span>
 					</li>
 				{/each}
 			</ul>
 		{:else}
-			<EmptyState
-				icon="file"
-				title="No classes scheduled yet"
-				hint="Your enrolled subjects will appear here."
-			/>
+			<EmptyState icon="calendar" title="No classes scheduled for today." />
 		{/if}
 	</section>
 </div>
@@ -244,8 +256,37 @@
 		border-bottom: 1px solid var(--divider);
 		display: flex;
 		flex-wrap: wrap;
+		gap: 0.5rem;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.class-info {
+		display: flex;
+		flex-wrap: wrap;
 		gap: 0.25rem 0.5rem;
 		align-items: baseline;
+		min-width: 0;
+	}
+
+	.status-badge {
+		padding: 0.125rem 0.5rem;
+		border-radius: 999px;
+		background: var(--bg-muted);
+		color: var(--text-muted);
+		font-size: 0.75rem;
+		font-weight: 600;
+		white-space: nowrap;
+	}
+
+	.status-badge.upcoming {
+		background: var(--info-bg);
+		color: var(--info-text);
+	}
+
+	.status-badge.in_progress {
+		background: var(--success-bg);
+		color: var(--success);
 	}
 
 	li:last-child {

@@ -257,6 +257,12 @@ body {
 	background: var(--bg-hover);
 }
 
+/* Compact action used inside banners, table rows, and inline editors. */
+.btn-sm {
+	padding: 0.375rem 0.75rem;
+	font-size: 0.8125rem;
+}
+
 .form-input {
 	padding: 0.625rem 0.75rem;
 	border: 1px solid var(--border-strong);
