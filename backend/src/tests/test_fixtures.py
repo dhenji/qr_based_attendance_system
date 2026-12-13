@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import Settings
+from core.version import APP_VERSION
 
 from shared.enums import UserRole, ValidationStatus
 from shared.face_embeddings import (
@@ -44,7 +45,7 @@ def test_health_needs_no_database(test_client: Any) -> None:
     response = test_client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "version": APP_VERSION}
 
 
 def test_protected_route_without_a_token_is_401(test_client: Any) -> None:

@@ -36,11 +36,14 @@ import type {
 	AuditLogItemResponse,
 	OfferingComponentResponse,
 	ProgramResponse,
+	ScheduleItemResponse,
 	StructureChangeResponse,
 	TokenResponse,
+	TodayScheduleStatus,
 	YearLevelResponse,
 } from '$lib/shared/types';
 import { DEFAULT_TERM_WEEKS } from '$lib/shared/constants/terms';
+import { meetsOn } from '$lib/shared/utils/schedule';
 
 // Mock 204 No Content: the live client returns `undefined as T` for empty
 // responses, and callers issue these deletes as `del<void>`, so a mock
@@ -2394,11 +2397,69 @@ export const mockStudentProfile: NonNullable<(typeof defs.StudentProfileEndpoint
 	scan_count: 0,
 });
 
+// The student's weekly timetable, shared by GET /student/schedule and the
+// dashboard's derived `today_schedule` so the two mock responses agree.
+const MOCK_STUDENT_SCHEDULE: ScheduleItemResponse[] = [
+	{
+		offering_id: 1,
+		course_id: 1,
+		course_code: 'CS101',
+		course_name: 'Software Engineering 1',
+		program_code: 'BSCS',
+		year_level_label: '1st Year',
+		semester: '1st Sem 2025-2026',
+		schedule_days: 'MWF',
+		schedule_start_time: '09:00:00',
+		schedule_end_time: '10:30:00',
+		classroom_name: 'Room 301',
+		professor_name: 'John Smith',
+	},
+	{
+		offering_id: 2,
+		course_id: 2,
+		course_name: 'Data Structures',
+		course_code: 'CS102',
+		program_code: 'BSCS',
+		year_level_label: '1st Year',
+		semester: '1st Sem 2025-2026',
+		schedule_days: 'TH',
+		schedule_start_time: '13:00:00',
+		schedule_end_time: '14:30:00',
+		classroom_name: null,
+		professor_name: null,
+	},
+];
+
+const mockScheduleStatus = (start: string, end: string): TodayScheduleStatus => {
+	const now = new Date();
+	const clock = [now.getHours(), now.getMinutes(), now.getSeconds()]
+		.map((part) => String(part).padStart(2, '0'))
+		.join(':');
+	if (clock < start) return 'upcoming';
+	if (clock >= end) return 'completed';
+	return 'in_progress';
+};
+
 export const mockStudentDashboard: NonNullable<(typeof defs.StudentDashboardEndpoint)['mock']> = () => ({
 	compliance_rate: 0,
 	scans_today: 0,
 	total_scans: 0,
-	today_schedule: [],
+	// The live dashboard filters the weekly timetable to the institution's
+	// current weekday. Mock mode has no institution timezone, so it uses the
+	// browser's weekday instead of always returning an empty list.
+	today_schedule: MOCK_STUDENT_SCHEDULE.filter((item) => meetsOn(item.schedule_days, new Date().getDay()))
+		.sort((a, b) => a.schedule_start_time.localeCompare(b.schedule_start_time))
+		.map((item) => ({
+			offering_id: item.offering_id,
+			course_code: item.course_code,
+			course_name: item.course_name,
+			schedule_days: item.schedule_days,
+			schedule_start_time: item.schedule_start_time,
+			schedule_end_time: item.schedule_end_time,
+			classroom_name: item.classroom_name,
+			professor_name: item.professor_name,
+			status: mockScheduleStatus(item.schedule_start_time, item.schedule_end_time),
+		})),
 	recent_activity: [],
 });
 
@@ -2497,36 +2558,7 @@ export const mockUploadPresigned: NonNullable<(typeof defs.UploadPresignedEndpoi
 export const mockStudentFaceEmbedding: NonNullable<(typeof defs.StudentFaceEmbeddingEndpoint)['mock']> = () => undefined;
 
 export const mockStudentSchedule: NonNullable<(typeof defs.StudentScheduleEndpoint)['mock']> = () => ({
-	offerings: [
-		{
-			offering_id: 1,
-			course_id: 1,
-			course_code: 'CS101',
-			course_name: 'Software Engineering 1',
-			program_code: 'BSCS',
-			year_level_label: '1st Year',
-			semester: '1st Sem 2025-2026',
-			schedule_days: 'MWF',
-			schedule_start_time: '09:00:00',
-			schedule_end_time: '10:30:00',
-			classroom_name: 'Room 301',
-			professor_name: 'John Smith',
-		},
-		{
-			offering_id: 2,
-			course_id: 2,
-			course_name: 'Data Structures',
-			course_code: 'CS102',
-			program_code: 'BSCS',
-			year_level_label: '1st Year',
-			semester: '1st Sem 2025-2026',
-			schedule_days: 'TH',
-			schedule_start_time: '13:00:00',
-			schedule_end_time: '14:30:00',
-			classroom_name: null,
-			professor_name: null,
-		},
-	],
+	offerings: MOCK_STUDENT_SCHEDULE,
 });
 
 export const mockProfessorProfile: NonNullable<(typeof defs.ProfessorProfileEndpoint)['mock']> = () => ({

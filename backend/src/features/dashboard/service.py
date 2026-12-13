@@ -16,14 +16,18 @@ student's `compliance_rate` is literally `get_history(...).summary
 .avg_compliance_rate`. Where a figure had to be computed locally it is
 documented at the call site.
 
-**"Today" means UTC.** `attendance` uses `_utcnow()` and `session` uses
-`datetime.now(timezone.utc).date()`; `reports`, `course`, and `professor` still use
-`date.today()`. A dashboard mixing local dates in would be off by hours and disagree with its
-own components. Everything below anchors to UTC. Note the consequence:
-`Attendance.timestamp` and `Session.created_at` are both stored in UTC, so for
-a Philippine deployment a class at 7am local is "yesterday" until midnight UTC.
-That is pre-existing behaviour across the whole slice list, not something a
-dashboard should quietly disagree with.
+**"Today" means UTC — except for the student timetable.** `attendance` uses
+`_utcnow()` and `session` uses `datetime.now(timezone.utc).date()`; `reports`,
+`course`, and `professor` still use `date.today()`. A dashboard mixing local
+dates in would be off by hours and disagree with its own components. Every
+figure below anchors to UTC, with one deliberate exception: `today_schedule`
+filters and labels classes in `INSTITUTION_TIMEZONE`, because `schedule_days`
+and class times are institution wall clock, not instants. Counting them by UTC
+would hide a Monday 7am class until midnight UTC and give its status the wrong
+clock. Note the remaining consequence: `Attendance.timestamp` and
+`Session.created_at` are stored in UTC, so `scans_today` still rolls over at
+midnight UTC for a non-UTC deployment. That is pre-existing behaviour across
+the slice, and changing it is a separate decision.
 """
 
 from __future__ import annotations
@@ -33,6 +37,9 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.config import Settings, get_settings
+from core.timezones import resolve_timezone
 
 from shared.enums import ValidationStatus
 
@@ -46,6 +53,7 @@ from features.dashboard.schema import (
     ProfessorDashboardResponse,
     ProfessorTodaySession,
     RecentActivityEntry,
+    ScheduleStatus,
     StudentDashboardResponse,
     TodayScheduleEntry,
 )
@@ -94,6 +102,7 @@ class DashboardService:
         reports_service: ReportsService,
         system_service: Any,
         program_service: Any,
+        settings: Settings | None = None,
     ) -> None:
         self._session = session
         self._students = student_service
@@ -103,13 +112,19 @@ class DashboardService:
         self._reports = reports_service
         self._system = system_service
         self._programs = program_service
+        self._settings = settings or get_settings()
 
     # -- student ---------------------------------------------------------
 
     async def student_dashboard(self, *, user_id: int) -> StudentDashboardResponse:
         """The caller's own numbers. Identity comes from the token, never a param."""
         student: Student = await self._student_by_user(user_id)
-        today: date = datetime.now(timezone.utc).date()
+        # The timetable is institution wall clock. `scans_today` below keeps its
+        # own UTC day bounds — see the module docstring for that split.
+        zone = resolve_timezone(
+            self._settings.institution_timezone, label="institution timezone"
+        )
+        now: datetime = datetime.now(zone)
 
         # One call for both the compliance headline and the feed: `get_history`
         # already returns its summary alongside its page, so asking for a
@@ -126,13 +141,10 @@ class DashboardService:
             compliance_rate=history.summary.compliance_rate,
             scans_today=await self._scans_today(student.id),
             total_scans=await self._total_scans(student.id),
-            today_schedule=[
-                _to_today_entry(item)
-                for item in (
-                    await self._students.get_schedule(user_id=user_id)
-                ).offerings
-                if _meets_on(item.schedule_days, today)
-            ],
+            today_schedule=_today_entries(
+                (await self._students.get_schedule(user_id=user_id)).offerings,
+                now=now,
+            ),
             recent_activity=[
                 RecentActivityEntry(
                     id=item.id,
@@ -324,7 +336,38 @@ class DashboardService:
         )
 
 
-def _to_today_entry(item: ScheduleItem) -> TodayScheduleEntry:
+def _schedule_status(start: time, end: time, now: time) -> ScheduleStatus:
+    """Where the current wall clock sits relative to one class meeting.
+
+    Boundaries are deliberate: the start minute reads `in_progress`, and the
+    end minute reads `completed`, so a class is never "upcoming" after it has
+    begun or "in progress" after it has ended.
+    """
+
+    if now < start:
+        return "upcoming"
+    if now >= end:
+        return "completed"
+    return "in_progress"
+
+
+def _today_entries(
+    items: list[ScheduleItem], *, now: datetime
+) -> list[TodayScheduleEntry]:
+    """Today's classes in the institution's wall clock, earliest first.
+
+    `now` is resolved in `INSTITUTION_TIMEZONE` by the caller, so both the
+    weekday filter and the status labels read the same clock the timetable was
+    written in.
+    """
+
+    todays = [item for item in items if _meets_on(item.schedule_days, now.date())]
+    todays.sort(key=lambda item: item.schedule_start_time)
+    now_time = now.time()
+    return [_to_today_entry(item, now=now_time) for item in todays]
+
+
+def _to_today_entry(item: ScheduleItem, *, now: time) -> TodayScheduleEntry:
     return TodayScheduleEntry(
         offering_id=item.offering_id,
         course_code=item.course_code,
@@ -337,4 +380,5 @@ def _to_today_entry(item: ScheduleItem) -> TodayScheduleEntry:
         schedule_end_time=item.schedule_end_time.isoformat(),
         classroom_name=item.classroom_name,
         professor_name=item.professor_name,
+        status=_schedule_status(item.schedule_start_time, item.schedule_end_time, now),
     )

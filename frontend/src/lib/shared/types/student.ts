@@ -44,11 +44,27 @@ export interface StudentProfileResponse {
 }
 
 // GET /student/dashboard
+export type TodayScheduleStatus = 'upcoming' | 'in_progress' | 'completed';
+
+// One of today's classes. `status` is relative to the institution's wall clock
+// at request time (the timetable is institution-local, not an instant).
+export interface TodayScheduleEntryResponse {
+  offering_id: number;
+  course_code: string;
+  course_name: string;
+  schedule_days: string;
+  schedule_start_time: string;
+  schedule_end_time: string;
+  classroom_name: string | null;
+  professor_name: string | null;
+  status: TodayScheduleStatus;
+}
+
 export interface StudentDashboardResponse {
   compliance_rate: number;
   scans_today: number;
   total_scans: number;
-  today_schedule: unknown[];
+  today_schedule: TodayScheduleEntryResponse[];
   recent_activity: unknown[];
 }
 

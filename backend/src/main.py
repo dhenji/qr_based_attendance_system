@@ -15,6 +15,7 @@ from core.config import Settings, get_settings
 from core.database import database
 from core.exceptions import AppException
 from core.scheduler import JOB_BACKUP, JOB_RISK_BATCH, get_scheduler
+from core.version import APP_VERSION
 
 from api.router import api_router
 from features.analytics.batch import run_scheduled_risk_batch
@@ -161,7 +162,11 @@ def _docs_urls(debug: bool) -> dict[str, str | None]:
     }
 
 
-app = FastAPI(title="QR Based Attendance System", **_docs_urls(settings.debug))
+app = FastAPI(
+    title="QR Based Attendance System",
+    version=APP_VERSION,
+    **_docs_urls(settings.debug),
+)
 
 # Added first so CORSMiddleware wraps it: the 500 response must pass through
 # CORS to carry Access-Control-Allow-Origin.
@@ -187,4 +192,4 @@ app.include_router(api_router)
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "version": APP_VERSION}

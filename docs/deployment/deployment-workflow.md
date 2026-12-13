@@ -407,7 +407,7 @@ The `API_URL` here must be the **public** value (`%PUBLIC_API_URL%`). In a Svelt
 
 | Item               | How to Verify                                                                       |
 | ------------------ | ----------------------------------------------------------------------------------- |
-| Backend accessible | `curl https://attendance-system-api.fly.dev/health` — should return `{"status":"ok"}` |
+| Backend accessible | `curl https://attendance-system-api.fly.dev/health` — should return `{"status":"ok","version":"1.9.1"}` |
 | API docs gated     | `/docs`, `/redoc`, and `/openapi.json` return 404 with `DEBUG=false`                |
 | Database connected | Create a student through an authenticated API call (Swagger is disabled in production) |
 | Security headers   | `curl -sI https://attendance-system.vercel.app/` shows CSP, `X-Frame-Options: DENY`, and HSTS |

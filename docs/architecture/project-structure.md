@@ -16,6 +16,7 @@ attendance-system/
 │   │   ├── core/                     # Cross-cutting infrastructure (no business logic)
 │   │   │   ├── __init__.py
 │   │   │   ├── config.py             # App settings, environment variables
+│   │   │   ├── version.py            # APP_VERSION shared by /health and OpenAPI info.version
 │   │   │   ├── database.py           # Async SQLAlchemy engine + session factory + Base
 │   │   │   ├── security.py           # Argon2id hashing, JWT access/refresh/recovery tokens, OTP, backup-code fingerprints
 │   │   │   └── exceptions.py         # AppException/DomainException/DatabaseException + error handler
@@ -97,7 +98,7 @@ attendance-system/
 │   │   │       ├── ui/               # Button, Card, Input, Select, Toggle, Table, Badge, Modal, EmptyState
 │   │   │       ├── components/       # Sidebar, Topbar, StatusBadge, OfflineBanner
 │   │   │       ├── utils/            # geo.ts (haversine + geofence), format.ts, gen.ts, qr.ts
-│   │   │       ├── constants/        # roles.ts, routes.ts, status.ts
+│   │   │       ├── constants/        # app.ts, days.ts, roles.ts, routes.ts, status.ts, terms.ts
 │   │   │       ├── types/            # mirrors backend models (user, student, course, enrollment, session, attendance, liveness, sync)
 │   │   │       └── validators/       # base.ts shared zod bits (email, id, password strength)
 │   │   │

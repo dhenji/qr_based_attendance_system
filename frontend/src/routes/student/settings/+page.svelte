@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { studentState, initStudent } from '$lib/features/student/store.svelte';
 	import { authState } from '$lib/features/auth/store.svelte';
 	import MfaSettings from '$lib/components/MfaSettings.svelte';
 	import { SECURITY_QUESTIONS } from '$lib/features/auth/security';
 	import { setSecurityQuestion } from '$lib/features/auth/service';
+	import { APP_VERSION } from '$lib/shared/constants/app';
 	import { Routes } from '$lib/shared/constants/routes';
 	import {
 		DEFAULT_PREFS,
@@ -21,7 +21,6 @@
 		const loaded = getPrefs();
 		Object.assign(prefs, loaded);
 		applyTheme(loaded.theme);
-		initStudent();
 	});
 
 	function setTheme(theme: 'light' | 'dark') {
@@ -29,7 +28,7 @@
 		persistTheme(theme);
 	}
 
-	function flip<K extends 'pushNotifications' | 'emailNotifications' | 'shareGps' | 'cameraScanning'>(key: K) {
+	function flip<K extends 'pushNotifications' | 'emailNotifications'>(key: K) {
 		prefs[key] = !prefs[key];
 		savePrefs({ ...prefs });
 		if (key === 'pushNotifications' && prefs[key]) {
@@ -87,9 +86,6 @@
 			questionBusy = false;
 		}
 	}
-
-	// Face Enrollment
-	const faceStatus = $derived(studentState.student === null ? null : studentState.student?.faceEnrolled === true);
 </script>
 
 <div class="wrap">
@@ -137,24 +133,6 @@
 	</section>
 
 	<section class="card">
-		<h2 class="section-title">Privacy</h2>
-		<label class="switch-row">
-			<span class="row-label">Share GPS for attendance</span>
-			<span class="switch">
-				<input type="checkbox" checked={prefs.shareGps} onchange={() => flip('shareGps')} />
-				<span class="slider"></span>
-			</span>
-		</label>
-		<label class="switch-row">
-			<span class="row-label">Enable camera scanning</span>
-			<span class="switch">
-				<input type="checkbox" checked={prefs.cameraScanning} onchange={() => flip('cameraScanning')} />
-				<span class="slider"></span>
-			</span>
-		</label>
-	</section>
-
-	<section class="card">
 		<h2 class="section-title">Security</h2>
 
 		<h3 class="sub-title">Change Password</h3>
@@ -199,21 +177,7 @@
 		{/if}
 	</section>
 
-	<section class="card">
-		<h2 class="section-title">Face Enrollment</h2>
-		<p class="muted">
-			Status:
-			{#if faceStatus === null}
-				—
-			{:else if faceStatus}
-				Enrolled (contact admin to re-enroll)
-			{:else}
-				Not enrolled
-			{/if}
-		</p>
-	</section>
-
-	<p class="meta muted">App version: 1.0.0</p>
+	<p class="meta muted">App version: {APP_VERSION}</p>
 </div>
 
 <style>

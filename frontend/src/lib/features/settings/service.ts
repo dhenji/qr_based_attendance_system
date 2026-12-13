@@ -1,7 +1,7 @@
 // features/settings/service.ts
 // Device-only display/behaviour prefs persisted in localStorage (no backend
-// by design — theme, notifications, GPS/camera toggles are per-device, not
-// per-account, so they intentionally never leave the browser).
+// by design — theme and notification choices are per-device, not per-account,
+// so they intentionally never leave the browser).
 
 import { browser } from '$app/environment';
 
@@ -9,16 +9,12 @@ export interface SettingsPrefs {
 	theme: 'light' | 'dark';
 	pushNotifications: boolean;
 	emailNotifications: boolean;
-	shareGps: boolean;
-	cameraScanning: boolean;
 }
 
 export const DEFAULT_PREFS: SettingsPrefs = {
 	theme: 'light',
 	pushNotifications: true,
 	emailNotifications: false,
-	shareGps: true,
-	cameraScanning: true,
 };
 
 const PREFS_KEY = 'settings_prefs';
@@ -28,8 +24,18 @@ const PREFS_KEY = 'settings_prefs';
 const readPrefs = (): SettingsPrefs => {
 	if (!browser) return { ...DEFAULT_PREFS };
 	try {
-		const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<SettingsPrefs> | null;
-		return { ...DEFAULT_PREFS, ...stored };
+		const stored = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Record<string, unknown> | null;
+		// Pick known keys explicitly and validate their types: retired
+		// preferences (the old GPS/camera toggles) must not be carried forward
+		// and re-saved, and corrupt values must not override the defaults.
+		const theme = stored?.theme;
+		const push = stored?.pushNotifications;
+		const email = stored?.emailNotifications;
+		return {
+			theme: theme === 'dark' ? 'dark' : 'light',
+			pushNotifications: typeof push === 'boolean' ? push : DEFAULT_PREFS.pushNotifications,
+			emailNotifications: typeof email === 'boolean' ? email : DEFAULT_PREFS.emailNotifications,
+		};
 	} catch {
 		return { ...DEFAULT_PREFS };
 	}

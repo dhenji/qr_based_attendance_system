@@ -20,7 +20,7 @@
 | Timestamps  | ISO-8601 UTC (`2026-08-25T14:30:00Z`)                                                       |
 | Soft-delete | `DELETE` endpoints archive (set `is_active=false`) unless stated destructive               |
 | Transport   | `/api` responses are `Cache-Control: no-store`; all API responses carry `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`, plus HSTS when `DEBUG=false` |
-| API docs    | `/docs`, `/redoc`, and `/openapi.json` are enabled only when `DEBUG=true`; they sit outside the `/api` namespace |
+| API docs    | `/docs`, `/redoc`, and `/openapi.json` are enabled only when `DEBUG=true`; they sit outside the `/api` namespace. The document's `info.version` is `core/version.py::APP_VERSION`. |
 
 ### Error Code Coverage
 
@@ -171,12 +171,14 @@ Liveness probe. Registered on the app itself in `main.py`, so it sits **outside*
 the `/api` namespace and takes no bearer token — it is what a load balancer or
 `docker compose` healthcheck hits.
 
-|                  |                                  |
-| ---------------- | -------------------------------- |
-| **Auth**         | None                             |
-| **Response 200** | `{ status: "ok" }`               |
+|                  |                                                    |
+| ---------------- | -------------------------------------------------- |
+| **Auth**         | None                                               |
+| **Response 200** | `{ status: "ok", version: "1.9.1" }`               |
 
-It reports process liveness only. It does **not** touch the database: the
+`version` is `core/version.py::APP_VERSION`, the same value the portal footers
+display (kept in sync with the latest release tag). It is safe to expose: the
+endpoint returns process liveness only. It does **not** touch the database: the
 startup `SELECT 1` in the lifespan is what fails the boot when Postgres is
 unreachable, so a running process answering here is not evidence the database is
 reachable.
@@ -1575,6 +1577,13 @@ and primary lists without composing several calls.
 | **Role**         | student                                                                                             |
 | **Response 200** | `{ compliance_rate, scans_today, total_scans, today_schedule: [...], recent_activity: [...] }`      |
 | **Errors**       | 404 `student_not_found` |
+
+`today_schedule` entries are `{ offering_id, course_code, course_name, schedule_days,
+schedule_start_time, schedule_end_time, classroom_name, professor_name, status }`, sorted by
+start time. `status` is `upcoming` | `in_progress` | `completed`. Unlike `scans_today` (UTC
+day bounds), the schedule's weekday filter and status labels use `INSTITUTION_TIMEZONE`,
+because class times are institution wall clock rather than instants. No migration and no
+new query: the service filters `GET /student/schedule`'s rows.
 
 #### `GET /professor/dashboard`
 

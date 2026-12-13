@@ -46,7 +46,7 @@ to the backend (see `frontend/vite.config.ts`).
 Verify:
 
 ```bash
-curl -s http://localhost:8000/health   # {"status":"ok"}
+curl -s http://localhost:8000/health   # {"status":"ok","version":"1.9.1"}
 ```
 
 Get the public URL from the tunnel container logs:

@@ -13,7 +13,8 @@ import {
 	dayLabels,
 	formatWallClock,
 	parseDateOnly,
-	formatInZone
+	formatInZone,
+	meetsOn
 } from './schedule';
 
 describe('schedule', () => {
@@ -75,6 +76,31 @@ describe('schedule', () => {
 	});
 	it('dayLabels canonical order', () => {
 		expect(dayLabels('FMW')).toEqual(['Monday', 'Wednesday', 'Friday']);
+	});
+	it('meetsOn mirrors the backend day letters', () => {
+		// JS weekday: 0 = Sunday, 1 = Monday, ... 6 = Saturday.
+		expect(meetsOn('MWF', 1)).toBe(true);
+		expect(meetsOn('MWF', 3)).toBe(true);
+		expect(meetsOn('MWF', 5)).toBe(true);
+		expect(meetsOn('MWF', 2)).toBe(false);
+		// T is Tuesday and H is Thursday, never the other way around.
+		expect(meetsOn('TH', 2)).toBe(true);
+		expect(meetsOn('TH', 4)).toBe(true);
+		expect(meetsOn('TH', 1)).toBe(false);
+		// S is Saturday and U is Sunday.
+		expect(meetsOn('S', 6)).toBe(true);
+		expect(meetsOn('U', 0)).toBe(true);
+		expect(meetsOn('U', 6)).toBe(false);
+		// Individual days, empty and junk values match nothing.
+		expect(meetsOn('W', 3)).toBe(true);
+		expect(meetsOn('W', 2)).toBe(false);
+		expect(meetsOn('', 1)).toBe(false);
+		expect(meetsOn(null, 1)).toBe(false);
+		expect(meetsOn('MX', 1)).toBe(true);
+		expect(meetsOn('MX', 3)).toBe(false);
+		// Out-of-range weekdays match nothing rather than throwing.
+		expect(meetsOn('MWF', 7)).toBe(false);
+		expect(meetsOn('MWF', -1)).toBe(false);
 	});
 	it('formatWallClock', () => {
 		expect(formatWallClock('09:00:00')).toBe('9:00 AM');

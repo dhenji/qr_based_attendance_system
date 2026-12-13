@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from features.attendance.schema import RecentScanItem
+
+ScheduleStatus = Literal["upcoming", "in_progress", "completed"]
 
 
 class TodayScheduleEntry(BaseModel):
@@ -13,6 +17,10 @@ class TodayScheduleEntry(BaseModel):
     class shows the same classroom and professor the student already sees
     elsewhere. `schedule_days` and the two times travel along for the same
     reason — a dashboard tile is not a place to hide detail.
+
+    `status` is relative to the institution's wall clock at request time. The
+    timetable is institution-local, not an instant, so `today_schedule` is the
+    one dashboard figure that does not anchor to UTC.
     """
 
     offering_id: int
@@ -23,6 +31,7 @@ class TodayScheduleEntry(BaseModel):
     schedule_end_time: str
     classroom_name: str | None = None
     professor_name: str | None = None
+    status: ScheduleStatus
 
 
 class RecentActivityEntry(BaseModel):

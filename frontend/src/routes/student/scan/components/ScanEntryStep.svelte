@@ -59,7 +59,7 @@
 
 <div class="page">
 	<div class="page-header">
-		<button class="back-btn" onclick={onBack}>
+		<button class="btn btn-ghost" onclick={onBack}>
 			← <span>Back</span>
 		</button>
 		<h1>Scan to Attend</h1>
@@ -98,13 +98,13 @@
 
 		<div class="camera-actions">
 			<button
-				class={qrActive ? 'btn-danger' : 'btn-primary'}
+				class={qrActive ? 'btn btn-danger' : 'btn btn-primary'}
 				onclick={onToggleQr}
 				disabled={verifying || uploading}
 			>
 				{qrActive ? 'Stop Camera' : 'Start Camera'}
 			</button>
-			<button class="btn-secondary" disabled={uploading || qrActive} onclick={handleUploadClick}>
+			<button class="btn btn-secondary" disabled={uploading || qrActive} onclick={handleUploadClick}>
 				{uploading ? 'Reading…' : 'Upload QR image'}
 			</button>
 		</div>
@@ -136,7 +136,7 @@
 				spellcheck={false}
 				bind:value={sessionCode}
 			/>
-			<button class="btn-secondary" disabled={verifying} onclick={() => void onVerify(sessionCode)}>
+			<button class="btn btn-secondary" disabled={verifying} onclick={() => void onVerify(sessionCode)}>
 				{verifying ? 'Verifying…' : 'Verify Code'}
 			</button>
 		</div>
@@ -160,24 +160,6 @@
 		align-items: center;
 		gap: 0.75rem;
 		margin-bottom: 1.5rem;
-	}
-
-	.back-btn {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		background: none;
-		border: none;
-		cursor: pointer;
-		color: var(--accent);
-		font-weight: 600;
-		font-size: 0.875rem;
-		font-family: inherit;
-		padding: 0;
-	}
-
-	.back-btn:hover {
-		text-decoration: underline;
 	}
 
 	h1 {
@@ -220,51 +202,6 @@
 
 	.code-input-plain {
 		text-transform: none;
-	}
-
-	/* Intentional scan-action size: the shared variants supply the colors. */
-	.btn-primary,
-	.btn-secondary,
-	/* Intentional outline danger variant for the scan cancel action. */
-	.btn-danger {
-		padding: 0.625rem 1.125rem;
-		font-size: 0.9375rem;
-	}
-
-	.btn-primary {
-		box-shadow: 0 4px 14px rgba(30, 58, 95, 0.28);
-	}
-
-	/* Intentional lift variant; the shared .btn-primary supplies the colors. */
-	.btn-primary:hover:not(:disabled) {
-		transform: translateY(-1px);
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.55;
-		cursor: not-allowed;
-		box-shadow: none;
-		transform: none;
-	}
-
-	.btn-secondary:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-
-	.btn-danger {
-		background: var(--bg-card);
-		border: 1px solid var(--danger);
-		color: var(--danger);
-	}
-
-	.btn-danger:hover:not(:disabled) {
-		background: var(--danger-bg);
-	}
-
-	.btn-danger:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
 	}
 
 	.viewport {

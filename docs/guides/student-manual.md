@@ -50,22 +50,25 @@ Before scanning, you will be prompted to allow:
 
 ### 2.1 Student Dashboard — `/student/dashboard`
 
-[FIG: Dashboard showing greeting, KPI cards (Rate, Today's count, Total scans), Scan QR Attendance button, Today's Schedule with status icons, Recent Activity feed]
+[FIG: Dashboard showing greeting, Attendance Rate hero, Scans today and Total scans KPI cards, Scan QR Attendance button, Today's Schedule with status badges]
 
-**KPI Cards**:
+**Summary Cards**:
 
-| Card      | Meaning                                                              |
-| --------- | -------------------------------------------------------------------- |
-| **Rate**  | Your overall _compliance rate_ (`present / total_expected_sessions`) |
-| **Today** | Number of sessions scheduled for today                               |
-| **Total** | Total scans across all _courses_                                     |
+| Card                | Meaning                                                                      |
+| ------------------- | ---------------------------------------------------------------------------- |
+| **Attendance Rate** | Your overall _compliance rate_ (`present / total_expected_sessions`)         |
+| **Scans today**     | Your scans recorded today (UTC day, matching the backend's `scans_today`)    |
+| **Total scans**     | Total scans across all _courses_                                             |
 
-**Today's Schedule**: Shows each session for today with status:
+**Today's Schedule**: Shows each class meeting scheduled for today (filtered
+by the institution's weekday) with its start/end time and status:
 
-- 🟢 Scanned (Present)
-- 🟡 Pending Sync (Offline)
-- 🔴 Missed / Absent
-- 📝 Excused
+- Upcoming
+- In progress
+- Completed
+
+The status is computed from the institution's clock, not your device's.
+An empty day shows "No classes scheduled for today."
 
 ---
 
@@ -380,7 +383,7 @@ Notifications live in the **bell icon** in the student topbar
 
 ### 9.1 Profile — `/student/profile` (Read-Only)
 
-[FIG: Profile showing student ID, name, section, program, year level, email, face enrollment status, student number QR tile, "Changes handled by Admin" note]
+[FIG: Profile showing student ID, name, section, program, year level, email, face enrollment status, "Changes handled by Admin" note]
 
 **All identity fields are read-only** per [D32](../project/decision-log.md). Contact your admin for:
 
@@ -393,21 +396,19 @@ Notifications live in the **bell icon** in the student topbar
 - ✅ Enrolled — 3 photos uploaded; a real 512-d embedding is stored server-side
 - ❌ Not enrolled — contact admin for face enrollment
 
-**My QR**: A device-generated tile from your _student number_. It is **not**
-scanned during attendance; identity comes from your signed-in account.
-
 ### 9.2 Settings — `/student/settings`
 
-[FIG: Settings with Appearance (theme toggle), Notifications (push/email toggles), Privacy (GPS/camera toggles), Security (Change Password, MFA, Security Question), Face Enrollment status, app version footer]
+[FIG: Settings with Appearance (theme toggle), Notifications (push/email toggles), Security (Change Password, MFA, Security Question), app version footer]
 
-| Section             | Options                                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------------------- |
-| **Appearance**      | Theme: Light / Dark                                                                                         |
-| **Notifications**   | Push (on/off), Email (on/off)                                                                               |
-| **Privacy**         | Share GPS for attendance (on/off), Enable camera scanning (on/off)                                          |
-| **Security**        | Change Password (opens the recovery page; logged-in users skip email entry and reuse is allowed), Set Up MFA, Set Security Question |
-| **Face Enrollment** | Status: Enrolled / Not enrolled — contact admin to re-enroll                                                |
-| **App Version**     | Display only                                                                                                |
+| Section           | Options                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Appearance**    | Theme: Light / Dark                                                                                         |
+| **Notifications** | Push (on/off), Email (on/off)                                                                               |
+| **Security**      | Change Password (opens the recovery page; logged-in users skip email entry and reuse is allowed), Set Up MFA, Set Security Question |
+| **App Version**   | Display only (currently 1.9.1)                                                                              |
+
+> GPS and camera access are requested by the scan flow itself, through the
+> browser's permission prompt — there are no saved privacy toggles.
 
 > **No Delete Account** option — removed per plan. If you need account removal, contact your admin.
 

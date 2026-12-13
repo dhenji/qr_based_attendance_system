@@ -106,9 +106,9 @@
 					{/if}
 				</p>
 				<div class="result-actions">
-					<button class="btn-primary try-again" onclick={onDismissSuccess}>Done</button>
+					<button class="btn btn-primary try-again" onclick={onDismissSuccess}>Done</button>
 					{#if countdown > 0}
-						<button class="btn-secondary try-again" onclick={onStayOnSuccess}>Stay</button>
+						<button class="btn btn-secondary try-again" onclick={onStayOnSuccess}>Stay</button>
 					{/if}
 				</div>
 			</div>
@@ -134,7 +134,7 @@
 				{session?.courseName ? ` — ${session.courseName}` : ''}
 			</p>
 			<p class="reject-desc">You are offline. The scan will verify automatically after sync.</p>
-			<button class="btn-primary try-again" onclick={onBackToEntry}>Done</button>
+			<button class="btn btn-primary try-again" onclick={onBackToEntry}>Done</button>
 		</div>
 	</div>
 {/if}
@@ -153,14 +153,14 @@
 			<h3 id="scan-failure-title" class="result-title">Attendance Rejected</h3>
 			<div class="reject-reason">{rejectionReason || 'The scan could not be accepted'}</div>
 			{#if attemptLimitReached}
-				<button class="btn-primary try-again" onclick={onGoToDashboard}>Go to Dashboard</button>
+				<button class="btn btn-primary try-again" onclick={onGoToDashboard}>Go to Dashboard</button>
 			{:else if alreadyScannedStop}
-				<button class="btn-primary try-again" onclick={onViewHistory}>View History</button>
-				<button class="btn-primary try-again" onclick={onDismissAlreadyScanned}>Back</button>
+				<button class="btn btn-primary try-again" onclick={onViewHistory}>View History</button>
+				<button class="btn btn-secondary try-again" onclick={onDismissAlreadyScanned}>Back</button>
 			{:else if precheckFailed}
-				<button class="btn-primary try-again" onclick={onRetryPrecheck}>Try Again</button>
+				<button class="btn btn-primary try-again" onclick={onRetryPrecheck}>Try Again</button>
 			{:else}
-				<button class="btn-primary try-again" onclick={onRetryLiveness}>Try Again</button>
+				<button class="btn btn-primary try-again" onclick={onRetryLiveness}>Try Again</button>
 			{/if}
 		</div>
 	</div>
@@ -357,25 +357,6 @@
 		padding: 0.875rem 1.5rem 1.25rem;
 		background: var(--bg-muted);
 		border-top: 2px dashed var(--border-strong);
-	}
-
-	/* Intentional scan-action size: the shared variant supplies the colors. */
-	.btn-primary {
-		padding: 0.625rem 1.125rem;
-		font-size: 0.9375rem;
-		box-shadow: 0 4px 14px rgba(30, 58, 95, 0.28);
-	}
-
-	/* Intentional lift variant; the shared .btn-primary supplies the colors. */
-	.btn-primary:hover:not(:disabled) {
-		transform: translateY(-1px);
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.55;
-		cursor: not-allowed;
-		box-shadow: none;
-		transform: none;
 	}
 
 	@media (prefers-reduced-motion: reduce) {

@@ -584,11 +584,6 @@ import TermRowsEditor from '$lib/features/admin/programs/components/TermRowsEdit
 		margin-top: 1.5rem;
 	}
 
-	.btn-sm {
-		padding: 0.375rem 0.75rem;
-		font-size: 0.8125rem;
-	}
-
 	@media (max-width: 760px) {
 		.two-col {
 			grid-template-columns: minmax(0, 1fr);

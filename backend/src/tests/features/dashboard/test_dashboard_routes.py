@@ -25,20 +25,31 @@ would make the dashboard disagree with the admin list page.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+import asyncio
+from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.config import Settings
 
 from shared.enums import QueueStatus, UserRole
 
 from features.attendance.model import Attendance
 from features.auth.model import User
+from features.dashboard.service import (
+    DashboardService,
+    _schedule_status,
+    _today_entries,
+)
 from features.enrollment.model import Enrollment
 from features.program.model import Program
 from features.session.model import Session
 from features.student.model import Student
+from features.student.schema import ScheduleItem
 from features.student.service import _meets_on
 from features.sync.model import SyncQueue
 from tests.conftest import Factories
@@ -148,6 +159,143 @@ def test_unrecognised_letters_match_nothing_rather_than_raising() -> None:
     assert _meets_on("MX", day)
 
 
+# -- the timetable status alphabet (also pure) -------------------------------
+
+
+def test_schedule_status_boundaries() -> None:
+    """Start reads in-progress; end reads completed; before start is upcoming."""
+    start, end = time(9), time(10)
+
+    assert _schedule_status(start, end, time(8, 59)) == "upcoming"
+    assert _schedule_status(start, end, start) == "in_progress"
+    assert _schedule_status(start, end, time(9, 59)) == "in_progress"
+    assert _schedule_status(start, end, end) == "completed"
+
+
+def _schedule_item(*, code: str, days: str, start: time, end: time) -> ScheduleItem:
+    return ScheduleItem(
+        offering_id=1,
+        course_id=1,
+        course_code=code,
+        course_name=f"{code} course",
+        program_code="BSCS",
+        year_level_label="1st Year",
+        semester="1ST_SEM",
+        schedule_days=days,
+        schedule_start_time=start,
+        schedule_end_time=end,
+        classroom_name="Room 1",
+        professor_name="Prof",
+    )
+
+
+def test_today_entries_filters_sorts_and_labels() -> None:
+    """Only today's rows survive, earliest first, each with its live status."""
+    # 2026-10-07 is a Wednesday.
+    now = datetime(2026, 10, 7, 9, 15)
+    items = [
+        _schedule_item(code="LATE", days="W", start=time(10), end=time(11)),
+        _schedule_item(code="EARLY", days="W", start=time(8), end=time(9)),
+        _schedule_item(code="NOW", days="W", start=time(9), end=time(10)),
+        _schedule_item(code="TTH", days="TTH", start=time(9), end=time(10)),
+    ]
+
+    entries = _today_entries(items, now=now)
+
+    assert [entry.course_code for entry in entries] == ["EARLY", "NOW", "LATE"]
+    assert [entry.status for entry in entries] == [
+        "completed",
+        "in_progress",
+        "upcoming",
+    ]
+
+
+def test_today_entries_uses_the_passed_clock_not_utc() -> None:
+    """A Monday 07:30 Manila class is Monday's class, not Sunday's in UTC."""
+    from zoneinfo import ZoneInfo
+
+    now = datetime(2026, 10, 5, 7, 30, tzinfo=ZoneInfo("Asia/Manila"))
+    items = [_schedule_item(code="M", days="M", start=time(7), end=time(8))]
+
+    entries = _today_entries(items, now=now)
+
+    assert len(entries) == 1
+    assert entries[0].status == "in_progress"
+
+
+class _ScheduleProbeService(DashboardService):
+    """`student_dashboard` with its collaborator lookups replaced.
+
+    Only the clock zone is under test here, so everything the method reads from
+    other slices is stubbed at the method boundary rather than through mocks.
+    """
+
+    async def _student_by_user(self, user_id: int) -> Any:
+        return SimpleNamespace(id=1)
+
+    async def _scans_today(self, student_id: int) -> int:
+        return 0
+
+    async def _total_scans(self, student_id: int) -> int:
+        return 0
+
+
+def test_student_dashboard_resolves_the_day_in_the_institution_timezone(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    """The service, not just the helper, must read `INSTITUTION_TIMEZONE`.
+
+    If `student_dashboard` reverted to a UTC clock, the zone captured below
+    would be UTC and the assertion fails even on a machine whose local zone is
+    UTC. The fixed Monday 07:30 clock also proves the row is included on the
+    institution's Monday, which is still Sunday in UTC.
+    """
+    from features.dashboard import service as dashboard_service
+
+    zones: list[Any] = []
+
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            zones.append(tz)
+            return datetime(2026, 10, 5, 7, 30, tzinfo=tz)
+
+    monkeypatch.setattr(dashboard_service, "datetime", _FixedDateTime)
+
+    class _StudentService:
+        async def get_schedule(self, *, user_id: int) -> Any:
+            return SimpleNamespace(
+                offerings=[
+                    _schedule_item(code="M", days="M", start=time(7), end=time(8))
+                ]
+            )
+
+    class _AttendanceService:
+        async def get_history(self, **_: Any) -> Any:
+            return SimpleNamespace(
+                summary=SimpleNamespace(compliance_rate=0.0),
+                items=[],
+            )
+
+    service = _ScheduleProbeService(
+        None,  # type: ignore[arg-type]
+        student_service=_StudentService(),  # type: ignore[arg-type]
+        attendance_service=_AttendanceService(),  # type: ignore[arg-type]
+        session_service=None,  # type: ignore[arg-type]
+        analytics_service=None,  # type: ignore[arg-type]
+        reports_service=None,  # type: ignore[arg-type]
+        system_service=None,
+        program_service=None,
+        settings=settings.model_copy(update={"institution_timezone": "Asia/Manila"}),
+    )
+
+    body = asyncio.run(service.student_dashboard(user_id=7))
+
+    assert [str(zone) for zone in zones] == ["Asia/Manila"]
+    assert [entry.course_code for entry in body.today_schedule] == ["M"]
+    assert body.today_schedule[0].status == "in_progress"
+
+
 # -- student ----------------------------------------------------------------
 
 
@@ -189,8 +337,8 @@ async def test_student_dashboard_lists_todays_classes_only(
 ) -> None:
     """`today_schedule` filters by weekday; an MWF class must not show on a Sunday.
 
-    The letters come from `schedule_days`, and the day boundary is UTC — see the
-    service module docstring.
+    The letters come from `schedule_days`, and the day boundary is the
+    institution timezone (pinned to UTC for the suite).
     """
     today = datetime.now(timezone.utc)
     weekday_letters = "MTWHFSU"
@@ -205,6 +353,11 @@ async def test_student_dashboard_lists_todays_classes_only(
 
     assert len(body["today_schedule"]) == 1
     assert body["today_schedule"][0]["course_code"] == graph["course"].course_code
+    assert body["today_schedule"][0]["status"] in {
+        "upcoming",
+        "in_progress",
+        "completed",
+    }
 
 
 async def test_student_dashboard_omits_classes_that_do_not_meet_today(

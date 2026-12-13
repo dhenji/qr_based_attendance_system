@@ -261,11 +261,6 @@
 		margin: 0;
 	}
 
-	.btn-sm {
-		padding: 0.375rem 0.75rem;
-		font-size: 0.8125rem;
-	}
-
 	@media (max-width: 640px) {
 		.term-fields {
 			grid-template-columns: minmax(0, 1fr);
