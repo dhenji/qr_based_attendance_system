@@ -250,12 +250,12 @@ item stays in `rejected` state with `last_error` for user visibility.
       │     version=N      │
       │───────────────────►│
       │                    │
-      │  4a. 204 No Content│  (version matches)
+      │  4a. 204 No Content│  (client version == server version)
       │◄───────────────────│
       │                    │
       │  OR                │
       │                    │
-│  4b. 200 {version, │  (newer version)
+│  4b. 200 {version, │  (version differs)
 │     embedding}    │  embedding is the server's
 │                    │  plaintext JSON blob
 │◄───────────────────│
@@ -276,8 +276,10 @@ never sees this key.
 **Re-enrollment**: When admin re-enrolls a student (3 new photos), `face_embedding_version`
 increments. Next student login triggers pull. Old cached embedding is superseded.
 
-**Revocation**: If student account is archived, the server returns 404 for embedding
-requests; client clears local cache.
+**Revocation**: `/auth/me` reports `face_enrolled: false`, and the client deletes its
+cached row without making a pull request. If a pull is attempted anyway, the server
+returns 404 `face_embedding_not_found` and the client clears the cache from that path
+too — so a revoked enrollment stops being used locally on the next sign-in.
 
 ---
 

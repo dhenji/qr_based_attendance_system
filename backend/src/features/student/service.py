@@ -319,10 +319,15 @@ class StudentService:
     async def get_face_embedding(
         self, *, user_id: int, current_version: int = 0
     ) -> FaceEmbeddingResponse | None:
-        """Return the student's embedding if the client copy is stale.
+        """Return the student's embedding unless the client copy is current.
 
-        Return `None` when the client is current (router maps to 204).
-        Raises 404 when the identity is missing or has no blob stored.
+        Return `None` only when the client version equals the server version
+        (router maps to 204). A client reporting a *newer* version than the
+        server still receives the blob: versions only increase in normal
+        operation, so a client-ahead number means the server's data was reset
+        or restored, and treating it as current would pin the stale cached
+        embedding forever. Raises 404 when the identity is missing or has no
+        blob stored.
         """
 
         student: Student | None = await self._students.get_by(user_id=user_id)
@@ -337,7 +342,12 @@ class StudentService:
 
         server_version: int = student.face_embedding_version or 0
 
-        if current_version >= server_version:
+        # Equality, not `>=`: a device can hold a higher number than the
+        # server after the database is reset/restored or the same browser
+        # origin (localhost:5173 for dev and demo) is reused against another
+        # deployment. Only an exact match is current; any mismatch returns
+        # the authoritative blob so the client re-stamps its cache.
+        if current_version == server_version:
             return None
 
         return FaceEmbeddingResponse(

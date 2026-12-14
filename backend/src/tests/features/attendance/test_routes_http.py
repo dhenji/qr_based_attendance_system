@@ -524,6 +524,33 @@ async def test_face_embedding_is_204_when_current(
     assert response.status_code == 204
 
 
+async def test_face_embedding_is_returned_when_client_is_ahead(
+    api_client: Any, auth_headers: Any, factories: Factories
+) -> None:
+    """A device can outlive a DB reset: a higher client version must re-sync.
+
+    Versions only increase in normal operation, so a client-ahead version
+    means the server's data was reset or restored. A 204 there would pin the
+    stale cached embedding forever (profile showed v22 against server v1).
+    """
+
+    stack = await linked_stack(factories)
+    stack["student"].face_embedding = b"stored-blob"
+    stack["student"].face_enrolled_at = datetime.now(timezone.utc)
+    stack["student"].face_embedding_version = 1
+
+    response = await api_client.get(
+        "/api/student/me/face-embedding",
+        params={"current_version": 22},
+        headers=await auth_headers(stack["user"]),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == 1
+    assert body["embedding"]
+
+
 async def test_face_embedding_is_404_when_never_enrolled(
     api_client: Any, auth_headers: Any, factories: Factories
 ) -> None:
