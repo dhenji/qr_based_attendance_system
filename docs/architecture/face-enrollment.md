@@ -151,8 +151,10 @@ Client checks cached version (IndexedDB)
     │
     ├─ Cache hit, version == N → no-op
     │
-    └─ Cache hit, version < N → GET /student/me/face-embedding
+    └─ Cache hit, version != N → GET /student/me/face-embedding
                                   Re-download, overwrite local cache
+                                  (also covers a client-ahead version left
+                                  behind by a DB reset/restore)
 ```
 
 ### 3.1 Device Cache Format
@@ -347,7 +349,7 @@ The server stores the full bundle in `attendance_records.liveness_evidence`
 | POST   | `/admin/face-enrollment/{student_id}`        | Admin   | Upload 3 images (multipart); server validates quality gates and stores a `FACEEMB1` embedding (MobileFaceNet, landmark fallback) |
 | GET    | `/admin/face-enrollment/{student_id}`       | Admin   | Check enrollment status, version, enrolled_at (returns `{ enrolled, face_enrolled_at?, face_embedding_version? }`) |
 | DELETE | `/admin/face-enrollment/{student_id}`       | Admin   | Revoke enrollment: clears the blob, nulls `face_enrolled_at`, bumps `face_embedding_version` (204) |
-| GET    | `/student/me/face-embedding`                 | Student | Version-gated pull; returns embedding + version only if version > client's cached version |
+| GET    | `/student/me/face-embedding`                 | Student | Version-gated pull; returns embedding + version whenever the client's cached version differs from the server's (a client-ahead version re-syncs after a DB reset/restore) |
 
 `GET /student/me/face-embedding` returns **404 `face_embedding_not_found`** when the student has
 no embedding. That code is defined in `features/student/exceptions.py` (not `face_enrollment`’s) and

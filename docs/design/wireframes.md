@@ -763,7 +763,6 @@ Four-step flow. Each step advances after verification.
 │ 📋 Sched │                                                      │
 │ 👤 Prof  │  ──── Notifications ────                             │
 │          │  Push notifications         [●─────────────────○]    │
-│          │  Email notifications        [○─────────────────●]    │
 │          │                                                      │
 │          │  ──── Security ────                                  │
 │          │  [Change Password]                                   │
@@ -1205,7 +1204,7 @@ duration_minutes, scheduled_end_time)`.
 
 > **Settings** (D32): security (Change Password with policy hint, MFA
 > setup, Security Question) plus device-local preferences — Appearance
-> (Light/Dark theme) and Notifications. Identity stays admin-managed.
+> (Light/Dark theme) and push notifications. Identity stays admin-managed.
 
 ---
 

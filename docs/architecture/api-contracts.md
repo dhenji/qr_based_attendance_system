@@ -1534,8 +1534,8 @@ Pull face embedding (version-gated, D29).
 |                  |                                                                                                                    |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------ |
 | **Query**        | `?current_version=0`                                                                                               |
-| **Response 200** | `{ version: int, embedding: string (base64-encoded FACEEMB1 blob; not encrypted) }` — only if `current_version < server_version` |
-| **Response 204** | No content (version matches, no update needed)                                                                     |
+| **Response 200** | `{ version: int, embedding: string (base64-encoded FACEEMB1 blob; not encrypted) }` — whenever `current_version != server_version` (including a client-ahead version, so a device that outlived a DB reset/restore re-syncs) |
+| **Response 204** | No content (client and server versions are equal, no update needed)                                               |
 | **Errors**       | 404 `face_embedding_not_found` · 404 `student_not_found` |
 
 ---

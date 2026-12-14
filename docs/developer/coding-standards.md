@@ -577,7 +577,7 @@ Svelte 5 runes are **forced on** via `vite.config.ts`. Write all reactive code u
 - **CSS ownership:** scoped by default. `src/lib/shared/theme.css` owns the shared primitives —
   the `.btn` family (`.btn-primary`/`.btn-secondary`/`.btn-danger`/`.btn-success`/`.btn-ghost`),
   the compact `.btn-sm` modifier, `.form-input`, and `.error-banner`. Do not redeclare those
-  on a page.
+  on a page, and do not reintroduce retired aliases such as `.btn-small` — use `.btn-sm`.
   - Page-local CSS is for layout, spacing, and genuinely unique visual treatments (the scan
     progress ring, the map container). A context variant is allowed only when it is
     documented next to the page rule, e.g. the auth input sizing or the professor compact
@@ -829,7 +829,9 @@ unrelated change.
   mechanical commit with no logic changes and every import, test, and doc updated.
 - **`features/settings` vs `features/admin/settings`.** These are different concerns, not
   duplicates. `features/settings/service.ts` is device-only display/behaviour preferences in
-  `localStorage` (theme and push/email notification preferences) and never leaves the browser.
+  `localStorage` (theme and push notification preferences) and never leaves the browser. Its
+  `normalizePrefs` helper validates known keys on every read and write, so retired
+  preferences (such as the removed email toggle) are dropped instead of being re-persisted.
   `features/admin/settings/service.ts` is the admin system-settings/backup surface backed by
   `app_settings` and `/admin/system/*`. The directory prefix is the disambiguator: a
   top-level `settings` slice is user-device state, while `admin/settings` is server

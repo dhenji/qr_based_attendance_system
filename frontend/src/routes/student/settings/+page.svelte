@@ -28,10 +28,10 @@
 		persistTheme(theme);
 	}
 
-	function flip<K extends 'pushNotifications' | 'emailNotifications'>(key: K) {
+	function flip(key: 'pushNotifications') {
 		prefs[key] = !prefs[key];
 		savePrefs({ ...prefs });
-		if (key === 'pushNotifications' && prefs[key]) {
+		if (prefs[key]) {
 			// Opting in unlocks OS toasts on new excuse decisions (in-app pill
 			// works regardless). A denied permission reverts the toggle so the
 			// switch never promises what the OS blocks.
@@ -116,13 +116,6 @@
 			<span class="row-label">Push notifications</span>
 			<span class="switch">
 				<input type="checkbox" checked={prefs.pushNotifications} onchange={() => flip('pushNotifications')} />
-				<span class="slider"></span>
-			</span>
-		</label>
-		<label class="switch-row">
-			<span class="row-label">Email notifications</span>
-			<span class="switch">
-				<input type="checkbox" checked={prefs.emailNotifications} onchange={() => flip('emailNotifications')} />
 				<span class="slider"></span>
 			</span>
 		</label>
@@ -273,10 +266,6 @@
 		justify-content: space-between;
 		gap: 1rem;
 		cursor: pointer;
-	}
-
-	.switch-row + .switch-row {
-		margin-top: 0.75rem;
 	}
 
 	.switch {

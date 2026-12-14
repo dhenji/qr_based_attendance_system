@@ -2,10 +2,12 @@
 // Face-embedding pull + encrypted cache (D29, offline-first.md §face_embeddings).
 //
 // Version-gated pull: GET /student/me/face-embedding?current_version=N.
-// 200 carries a newer base64 blob; 204 (client resolves to undefined) means
-// the cached version is current; 404 face_embedding_not_found means no
-// enrollment on file, so the cache is cleared (revocation). Every other
-// failure resolves to `unavailable` — the pull must never break login.
+// 200 carries the server's base64 blob whenever the versions differ (also
+// when the client is ahead, e.g. after a DB reset, so a stale cache
+// self-heals); 204 (client resolves to undefined) means the versions match;
+// 404 face_embedding_not_found means no enrollment on file, so the cache is
+// cleared (revocation). Every other failure resolves to `unavailable` — the
+// pull must never break login.
 //
 // At rest the blob is AES-GCM encrypted under a non-extractable device key
 // persisted as a CryptoKey in IndexedDB (structured-clone safe), generated
@@ -77,20 +79,24 @@ const readCachedVersion = async (student: string): Promise<number> => {
 // pullFaceEmbedding
 // Version-gated pull keyed by account email (stable per account; the endpoint
 // resolves identity from the JWT, so nothing identifying travels in the URL).
-// Skip entirely when the account reports no enrollment — that pull would 404
-// by design.
+// When the account reports no enrollment the cached row is deleted instead of
+// pulled — the request would 404 by design, and a revoked blob must not stay
+// on the device.
 export const pullFaceEmbedding = async (
 	student: string,
 	faceEnrolled: boolean
 ): Promise<FaceCacheResult> => {
-	if (
-		!faceEnrolled ||
-		isMockMode() ||
-		typeof indexedDB === 'undefined' ||
-		typeof crypto?.subtle === 'undefined'
-	) {
-		return { state: faceEnrolled ? 'unavailable' : 'absent', version: null };
-	 }
+	if (!faceEnrolled) {
+		// Revocation: `/auth/me` is authoritative about enrollment, so drop the
+		// device copy even though there is nothing to pull. `idbDelete` rejects
+		// when IndexedDB is unavailable (private mode, unsupported browser) —
+		// nothing can be cached there, so swallow it like the 404 path.
+		await idbDelete(FACE_STORE, student).catch(() => undefined);
+		return { state: 'absent', version: null };
+	}
+	if (isMockMode() || typeof indexedDB === 'undefined' || typeof crypto?.subtle === 'undefined') {
+		return { state: 'unavailable', version: null };
+	}
 	const currentVersion = await readCachedVersion(student).catch(() => 0);
 	let response: StudentFaceEmbeddingResponse | undefined;
 	try {

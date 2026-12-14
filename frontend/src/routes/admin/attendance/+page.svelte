@@ -514,11 +514,6 @@
 		overflow-x: auto;
 	}
 
-	.btn-sm {
-		padding: 0.375rem 0.625rem;
-		font-size: 0.75rem;
-	}
-
 	.input-sm {
 		padding: 0.375rem 0.5rem;
 		font-size: 0.75rem;
