@@ -143,7 +143,7 @@
 	<div class="card-head">
 		<h2 class="card-title">Offering settings</h2>
 		{#if !settingsOpen}
-			<button class="btn btn-primary btn-small" style="margin-bottom: 0.5rem;" onclick={() => (settingsOpen = true)}>Edit offering settings</button>
+			<button class="btn btn-primary btn-sm" style="margin-bottom: 0.5rem;" onclick={() => (settingsOpen = true)}>Edit offering settings</button>
 		{/if}
 	</div>
 	<p class="muted">Rates and windows only. Course, program, year, semester, and academic year are identity — they cannot be changed after creation.</p>

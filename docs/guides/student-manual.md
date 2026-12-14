@@ -398,12 +398,12 @@ Notifications live in the **bell icon** in the student topbar
 
 ### 9.2 Settings — `/student/settings`
 
-[FIG: Settings with Appearance (theme toggle), Notifications (push/email toggles), Security (Change Password, MFA, Security Question), app version footer]
+[FIG: Settings with Appearance (theme toggle), Notifications (push toggle), Security (Change Password, MFA, Security Question), app version footer]
 
 | Section           | Options                                                                                                     |
 | ----------------- | ----------------------------------------------------------------------------------------------------------- |
 | **Appearance**    | Theme: Light / Dark                                                                                         |
-| **Notifications** | Push (on/off), Email (on/off)                                                                               |
+| **Notifications** | Push (on/off)                                                                                               |
 | **Security**      | Change Password (opens the recovery page; logged-in users skip email entry and reuse is allowed), Set Up MFA, Set Security Question |
 | **App Version**   | Display only (currently 1.9.1)                                                                              |
 

@@ -340,7 +340,7 @@ import RadiusSelector from '$lib/components/RadiusSelector.svelte';
 						<li class="backup-row">
 							<span class="mono">#{row.id} · {row.status} · {formatDate(row.started_at)}</span>
 							<button
-								class="btn btn-secondary btn-small"
+								class="btn btn-secondary btn-sm"
 								type="button"
 								disabled={downloadBusy || row.status !== 'completed'}
 								title={row.status === 'completed' ? 'Download the encrypted backup archive' : 'Only completed backups can be downloaded'}
@@ -569,11 +569,6 @@ import RadiusSelector from '$lib/components/RadiusSelector.svelte';
 
 	.mono {
 		font-family: ui-monospace, monospace;
-	}
-
-	.btn-small {
-		padding: 0.375rem 0.75rem;
-		font-size: 0.8125rem;
 	}
 
 	@media (max-width: 640px) {

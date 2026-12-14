@@ -608,8 +608,8 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		</select>
 
 		<div class="actions">
-			<button class="btn-ghost" onclick={() => (pendingExport = { run: doPrint, title: 'Confirm Print', message: 'Are you sure you want to print this data? Your browser’s print dialog will open after you confirm.', confirmLabel: 'Confirm Print', details: [{ label: 'Format', value: 'Print' }] })}>Print</button>
-			<button class="btn-ghost" onclick={() => (pendingExport = { run: exportCsv, details: [{ label: 'Format', value: 'CSV' }, { label: 'Rows', value: String(filtered.length) }] })} disabled={exporting}>
+			<button class="btn btn-ghost" onclick={() => (pendingExport = { run: doPrint, title: 'Confirm Print', message: 'Are you sure you want to print this data? Your browser’s print dialog will open after you confirm.', confirmLabel: 'Confirm Print', details: [{ label: 'Format', value: 'Print' }] })}>Print</button>
+			<button class="btn btn-ghost" onclick={() => (pendingExport = { run: exportCsv, details: [{ label: 'Format', value: 'CSV' }, { label: 'Rows', value: String(filtered.length) }] })} disabled={exporting}>
 				{exporting ? 'Exporting…' : 'Export CSV'}
 			</button>
 		</div>
@@ -624,7 +624,7 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		<section class="card queue-card" aria-label="Pending sync">
 			<div class="queue-head">
 				<h2 class="section-title">Pending sync ({queueRows.length})</h2>
-				<button class="btn-ghost" disabled={queueBusy || !isOnline} onclick={() => void syncNow()} title={!isOnline ? 'You are offline' : undefined}>
+				<button class="btn btn-ghost" disabled={queueBusy || !isOnline} onclick={() => void syncNow()} title={!isOnline ? 'You are offline' : undefined}>
 					{queueBusy ? 'Syncing…' : 'Sync now'}
 				</button>
 			</div>
@@ -665,8 +665,8 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 						{/if}
 						{#if item.status === 'rejected'}
 							<span class="queue-actions">
-								<button class="btn-ghost btn-small" onclick={() => void retryQueued(item.id)}>Retry</button>
-								<button class="btn-ghost btn-small" onclick={() => void discardQueued(item.id)}>Discard</button>
+								<button class="btn btn-ghost btn-sm" onclick={() => void retryQueued(item.id)}>Retry</button>
+								<button class="btn btn-ghost btn-sm" onclick={() => void discardQueued(item.id)}>Discard</button>
 							</span>
 						{/if}
 					</li>
@@ -702,7 +702,7 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 						<tr>
 							<td class="empty-row" colspan="5">
 								{loadError}
-								<button class="btn-ghost retry-btn" onclick={reload}>Retry</button>
+								<button class="btn btn-ghost retry-btn" onclick={reload}>Retry</button>
 							</td>
 						</tr>
 					{:else if filtered.length === 0}
@@ -731,7 +731,7 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 								<td>
 									{#if canRequestExcuse(r.status)}
 										<button
-											class="btn-ghost btn-small"
+											class="btn btn-ghost btn-sm"
 											title={r.excuseReason ? `Previously: ${r.excuseReason}` : 'Request an excuse for this session'}
 											onclick={() => openExcuse(r)}
 										>
@@ -740,7 +740,7 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 									{/if}
 									{#if r.status === 'rejected' && r.retakeAvailable && r.sessionCode}
 										<button
-											class="btn-ghost btn-small"
+											class="btn btn-ghost btn-sm"
 											title={r.reviewNote ? `Rejected: ${r.reviewNote}` : 'Retake attendance for this session'}
 											onclick={() => void goto(`/student/scan?code=${encodeURIComponent(r.sessionCode ?? '')}`)}
 										>
@@ -867,11 +867,11 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 					<p class="error">{excuseError}</p>
 				{/if}
 				<div class="modal-actions">
-					<button class="btn-ghost" type="button" disabled={excuseBusy} onclick={() => (excuseTarget = null)}>
+					<button class="btn btn-ghost" type="button" disabled={excuseBusy} onclick={() => (excuseTarget = null)}>
 						Cancel
 					</button>
 					<button
-						class="btn-primary"
+						class="btn btn-primary"
 						type="button"
 						aria-busy={excuseBusy}
 						disabled={excuseBusy}
@@ -957,23 +957,6 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		display: flex;
 		gap: 0.5rem;
 		margin-left: auto;
-	}
-
-	.btn-ghost {
-		background: var(--bg-card);
-		border: 1px solid var(--border-strong);
-		border-radius: 8px;
-		padding: 0.5rem 1rem;
-		font-size: 0.875rem;
-		font-weight: 600;
-		font-family: inherit;
-		color: var(--brand);
-		cursor: pointer;
-		transition: background 0.15s ease;
-	}
-
-	.btn-ghost:hover {
-		background: var(--bg-hover);
 	}
 
 	.table-card {
@@ -1283,23 +1266,6 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		margin-top: 1.25rem;
 	}
 
-	/* Intentional compact history actions; sizes differ from the shared .btn. */
-	.btn-primary {
-		background: var(--brand);
-		border: 1px solid var(--brand);
-		border-radius: 8px;
-		padding: 0.5rem 1rem;
-		font-size: 0.875rem;
-		font-weight: 600;
-		font-family: inherit;
-		color: var(--on-brand);
-	}
-
-	.btn-primary:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-
 	.queue-list {
 		list-style: none;
 		margin: 0.75rem 0 0;
@@ -1326,11 +1292,6 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		display: flex;
 		gap: 0.375rem;
 		margin-left: auto;
-	}
-
-	.btn-small {
-		padding: 0.25rem 0.625rem;
-		font-size: 0.8125rem;
 	}
 
 	.empty-row {

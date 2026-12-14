@@ -367,7 +367,7 @@ narrow the date range for the full export.
 
 ### 10.2 Settings — `/professor/settings`
 
-[FIG: Settings tab with Appearance (theme toggle), Notifications (push/email toggles), Change Password (policy hint), Two-Factor Auth (MFA setup), Security Question, App version]
+[FIG: Settings tab with Appearance (theme toggle), Notifications (push toggle), Change Password (policy hint), Two-Factor Auth (MFA setup), Security Question, App version]
 
 **Available Actions**:
 
@@ -376,7 +376,7 @@ narrow the date range for the full export.
 - **Set Security Question**: Used for password reset fallback
 - **App Version**: Display only (currently 1.9.1)
 
-> Alongside security, the page carries device-local preferences — Appearance (Light/Dark theme) and Notifications. They are stored per browser, never per account, and the theme resets to Light at logout. Identity fields stay admin-managed per [D32](../project/decision-log.md).
+> Alongside security, the page carries device-local preferences — Appearance (Light/Dark theme) and push notifications. They are stored per browser, never per account, and the theme resets to Light at logout. Identity fields stay admin-managed per [D32](../project/decision-log.md).
 
 ---
 
