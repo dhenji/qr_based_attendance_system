@@ -164,8 +164,16 @@ class ScheduleItem(BaseModel):
 
 
 class ScheduleResponse(BaseModel):
-    """Full schedule envelope (no pagination - one row per enrollment)."""
+    """Full schedule envelope (no pagination - one row per enrollment).
 
+    `timezone` / `current_time` are the institution clock the timetable is
+    written in. Clients use them to resolve "today" and countdowns without
+    trusting the device zone or wall clock (D94); the times themselves stay
+    naive wall clock and are never converted.
+    """
+
+    timezone: str
+    current_time: datetime
     offerings: list[ScheduleItem] = Field(default_factory=list)
 
 

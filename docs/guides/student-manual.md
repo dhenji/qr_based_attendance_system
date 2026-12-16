@@ -67,8 +67,10 @@ by the institution's weekday) with its start/end time and status:
 - In progress
 - Completed
 
-The status is computed from the institution's clock, not your device's.
-An empty day shows "No classes scheduled for today."
+The status is computed from the institution's clock, not your device's, and the
+dashboard updates it while the page stays open — a class flips from Upcoming to
+In progress to Completed within about 30 seconds of its scheduled boundaries,
+without a reload. An empty day shows "No classes scheduled for today."
 
 ---
 
@@ -329,32 +331,33 @@ You may request an excuse if:
 
 ### 7.1 Schedule — `/student/schedule`
 
-[FIG: Month grid (default) with week toggle, day cells holding color-coded course pills (time·code·room), tap-day sheet with detail cards (professor, cohort badge, status if past), "Static/read-only — syncs from admin setup" caption]
+[FIG: Weekly timetable with a highlighted "Today" column, color-coded course blocks, and a "Next class" card above the grid]
 
 ### 7.2 Viewing Your Schedule
 
-**Month View** (default):
+The page is a single read-only **weekly timetable** (Sunday through Saturday):
 
-- Calendar grid showing the current month
-- Each day cell shows **color-coded course pills** (time · code · room)
+- Each column is a day; each block is one of your enrolled _courses_, showing the
+  course code, start/end time, and room
+- The current institution day is highlighted
+- A **Next class** card above the grid names the next course and its meeting days;
+  when it starts later today, the card also counts down to it
+- The header shows the institution's current date and your enrolled-course count
 
-**Week View**:
+### 7.3 What the Page Does Not Do
 
-- Toggle to weekly view via **[Week]** button
-
-### 7.3 Tap-to-Detail
-
-Click any day to see:
-
-- All _courses_ scheduled for that day
-- Each showing: _course_ name, professor name, _cohort badge_ (e.g., `BSCS·Y1`)
-- If the day is in the past: status (Attended / Excused / Absent)
+There is no month view, week toggle, or tap-a-day detail sheet. The page renders
+the weekly timetable directly; attendance history lives on the
+[History](#5-attendance-history) page.
 
 ### 7.4 Important Notes
 
 - **Static/read-only** — your schedule syncs from admin setup; you cannot modify it
 - Schedule reflects your enrolled _courses_ from the admin roster
 - If a _course_ is missing, contact your admin to check enrollment
+- The **Today** highlight, **Next class** card, and its countdown use the
+  institution's weekday and clock, not your device's — a student in another
+  timezone sees the same class day as the campus
 
 ---
 

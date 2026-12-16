@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -56,8 +57,15 @@ class StudentDashboardResponse(BaseModel):
     `compliance_rate` is the same number `GET /student/attendance/history`
     reports in its summary, taken from there rather than recomputed: two code
     paths computing "compliance" is how they come to disagree.
+
+    `timezone` / `current_time` are the institution clock used to label
+    `today_schedule`. A page that stays open re-evaluates each status against
+    the server instant plus elapsed monotonic time, so the device clock cannot
+    move a class between upcoming/in progress/completed.
     """
 
+    timezone: str
+    current_time: datetime
     compliance_rate: float = 0.0
     scans_today: int = 0
     total_scans: int = 0

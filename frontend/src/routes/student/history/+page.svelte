@@ -218,8 +218,8 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		// explicit load() here — otherwise mount fires two identical GETs.
 		void refreshQueue();
 		void getSchedule()
-			.then((courses) => {
-				scheduleCourses = courses;
+			.then((schedule) => {
+				scheduleCourses = schedule.classes;
 			})
 			.catch(() => {
 				scheduleCourses = [];

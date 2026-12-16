@@ -24,6 +24,7 @@ import type {
 	Student,
 	StudentDashboardResponse,
 	StudentProfileResponse,
+	StudentSchedule,
 } from '$lib/shared/types';
 import type { LivenessEvidence } from '$lib/shared/types';
 import { submitAttendanceScan } from '$lib/features/liveness/service';
@@ -85,9 +86,13 @@ const toScheduledClass = (o: ScheduleItemResponse): ScheduledClass => ({
 	professorName: o.professor_name ?? undefined,
 });
 
-export const getSchedule = async (): Promise<ScheduledClass[]> => {
+export const getSchedule = async (): Promise<StudentSchedule> => {
 	const response = await get<ScheduleResponse>('studentSchedule');
-	return (response.offerings ?? []).map(toScheduledClass);
+	return {
+		timezone: response.timezone,
+		currentTime: response.current_time,
+		classes: (response.offerings ?? []).map(toScheduledClass)
+	};
 };
 
 export type StudentHistoryFilters = {

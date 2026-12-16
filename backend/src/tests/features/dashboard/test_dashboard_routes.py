@@ -292,6 +292,9 @@ def test_student_dashboard_resolves_the_day_in_the_institution_timezone(
     body = asyncio.run(service.student_dashboard(user_id=7))
 
     assert [str(zone) for zone in zones] == ["Asia/Manila"]
+    assert body.timezone == "Asia/Manila"
+    assert body.current_time.utcoffset() == timedelta(hours=8)
+    assert (body.current_time.hour, body.current_time.minute) == (7, 30)
     assert [entry.course_code for entry in body.today_schedule] == ["M"]
     assert body.today_schedule[0].status == "in_progress"
 
@@ -431,13 +434,14 @@ async def test_student_dashboard_handles_an_empty_account(
     )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "compliance_rate": 0.0,
-        "scans_today": 0,
-        "total_scans": 0,
-        "today_schedule": [],
-        "recent_activity": [],
-    }
+    body = response.json()
+    assert body["timezone"] == "UTC"
+    assert body["current_time"]
+    assert body["compliance_rate"] == 0.0
+    assert body["scans_today"] == 0
+    assert body["total_scans"] == 0
+    assert body["today_schedule"] == []
+    assert body["recent_activity"] == []
 
 
 async def test_student_dashboard_requires_a_student(

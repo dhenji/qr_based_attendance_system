@@ -42,6 +42,10 @@ A reusable subject template stored in `courses` with `course_code` (UK), `course
 
 A concrete instance of a `course` offered by a `program` to a `year_level` for a specific `semester`/`academic_year`. Stored in `course_offerings` with FKs to `courses`, `programs`, `year_levels`, plus scheduling metadata (`sessions_per_week`, `schedule_days`, `schedule_start_time`, `schedule_end_time`), classroom defaults (`classroom_name`, `classroom_lat/lng`), and late-policy defaults (`default_present_window_minutes`, `default_late_window_minutes`). Session weeks are **not** stored on the offering: they derive from the matching term entry in `year_levels.term_structure` (D86). Unique on `(course_id, program_id, semester, academic_year)`. Enrollments, sessions, professor assignments, and risk scores reference the offering.
 
+### Institution Clock
+
+The wall-clock timezone configured by `INSTITUTION_TIMEZONE` (default UTC). Offering timetable times (`schedule_start_time`/`schedule_end_time`) are naive wall-clock values in this zone; persisted session instants are UTC, and session-plan responses also expose institution-local terms. The student dashboard and schedule responses carry `timezone` + `current_time`; pages advance that instant with monotonic elapsed time, so "today", the next-class countdown, and meeting status never follow the device clock.
+
 ### Section
 
 A student-cohort identifier (e.g., "A", "B") stored on `students.section` only — **not** on enrollments. Changed only via admin action (D2). Used for filtering rosters and reports.

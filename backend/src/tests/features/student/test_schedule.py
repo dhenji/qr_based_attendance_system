@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from core.config import Settings
+
 from features.student.exceptions import StudentNotFoundException
 from features.student.model import Student
 from features.student.model import Student as StudentEntity
@@ -139,6 +141,25 @@ def test_returns_enrolled_offerings_with_professor_names() -> None:
     assert first.professor_name == "Grace Hopper"
     assert second.classroom_name is None
     assert second.professor_name == "Ada Lovelace"
+    # The envelope carries the institution clock the wall-clock times belong to.
+    assert response.timezone == "UTC"
+    assert response.current_time.tzinfo is not None
+    assert response.current_time.utcoffset().total_seconds() == 0
+
+
+def test_schedule_reports_the_configured_institution_clock(
+    settings: Settings,
+) -> None:
+    """A non-UTC institution must not hand the client a UTC day."""
+    service = StudentService(
+        _FakeSession(student=_student(), exec_queue=[[_offering_row()], []]),
+        settings=settings.model_copy(update={"institution_timezone": "Asia/Manila"}),
+    )
+
+    response = _run(service.get_schedule(user_id=42))
+
+    assert response.timezone == "Asia/Manila"
+    assert response.current_time.utcoffset().total_seconds() == 8 * 3600
 
 
 def test_empty_enrollments_returns_empty() -> None:

@@ -358,7 +358,9 @@ Four-step flow. Each step advances after verification.
 
 > **Today's Schedule** is filtered by the institution's weekday and sorted by
 > start time; the Upcoming / In progress / Completed badges use
-> `INSTITUTION_TIMEZONE`.
+> `INSTITUTION_TIMEZONE`. While the page stays open they are re-labelled from
+> the server's `current_time` advanced by monotonic elapsed time, so a device
+> clock or device timezone cannot change a badge.
 
 ### 2.2 QR Scanner — `/student/scan`
 
@@ -685,6 +687,12 @@ Four-step flow. Each step advances after verification.
 > course pills (time·code·room). Tap-day sheet shows detail cards
 > with professor, program/year badge, and status if past
 > (attended/excused/absent). Static/read-only — syncs from admin setup.
+>
+> **Implementation note:** the shipped `/student/schedule` page renders the
+> weekly timetable directly; the month/week toggle and tap-day sheet are still
+> design-only. The **Today** highlight, **Next class** card, and countdown
+> resolve the institution's weekday and clock from the schedule response's
+> `timezone`/`current_time`, never the device clock.
 
 ### 2.9 Notifications — `/student/notifications` (design-only)
 

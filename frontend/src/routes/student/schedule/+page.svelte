@@ -4,28 +4,72 @@
 	import { onMount } from 'svelte';
 	import { getSchedule } from '$lib/features/student/service';
 	import type { ScheduledClass } from '$lib/shared/types';
-	import { dayLabels, formatWallClock } from '$lib/shared/utils/schedule';
-	import { formatLocalDateTime } from '$lib/shared/utils/format';
+	import {
+		anchorClock,
+		clockAt,
+		CLOCK_TICK_MS,
+		dayLabels,
+		formatInZone,
+		formatWallClock,
+		zonedClock,
+		type ClockAnchor
+	} from '$lib/shared/utils/schedule';
 
 	// My Schedule — live on GET /student/schedule (no params; identity from
 	// the Bearer token). One row per active enrollment ordered by offering_id;
 	// empty enrollments return { offerings: [] }, which keeps the original
 	// empty-state copy below.
-
-	const today = $derived(
-		formatLocalDateTime(new Date(), {
-			date: {
-				weekday: 'long',
-				year: 'numeric',
-				month: 'long',
-				day: 'numeric',
-			}
-		})
-	);
+	//
+	// The envelope's `timezone`/`current_time` are the institution clock. Every
+	// "today"/next-class/countdown decision below reads that clock (advanced by
+	// monotonic elapsed time), never the device's weekday or hours.
 
 	let classes = $state<ScheduledClass[]>([]);
+	let timezone = $state('');
+	let currentTime = $state<string | null>(null);
 	let loading = $state(true);
 	let error = $state<string | null>(null);
+
+	let elapsedMs = $state(0);
+	let clockAnchor = $state<ClockAnchor | null>(null);
+
+	$effect(() => {
+		if (!currentTime || !timezone) {
+			clockAnchor = null;
+			elapsedMs = 0;
+			return;
+		}
+
+		const startedAt = performance.now();
+		clockAnchor = anchorClock(currentTime, startedAt);
+		elapsedMs = 0;
+		const id = window.setInterval(() => {
+			elapsedMs = performance.now() - startedAt;
+		}, CLOCK_TICK_MS);
+		return () => window.clearInterval(id);
+	});
+
+	const nowIso = $derived(
+		clockAnchor === null ? currentTime : clockAt(clockAnchor, elapsedMs)
+	);
+	const nowClock = $derived(
+		nowIso === null || !timezone ? null : zonedClock(nowIso, timezone)
+	);
+	const todayJs = $derived(nowClock?.weekday ?? -1);
+	const nowMinutes = $derived(
+		nowClock === null ? 0 : nowClock.minutes + nowClock.second / 60
+	);
+
+	const today = $derived(
+		nowIso === null || !timezone
+			? ''
+			: formatInZone(nowIso, timezone, {
+					weekday: 'long',
+					year: 'numeric',
+					month: 'long',
+					day: 'numeric',
+				})
+	);
 
 	// Weekday letters -> JS getDay() index (M=Mon … U=Sun). Mirrors the
 	// backend's day_weekdays() so "today" lines up with the server.
@@ -41,20 +85,18 @@
 				.filter((c) => [...new Set(c.scheduleDays.toUpperCase())].some((l) => DAY_LETTER_TO_JS[l] === d))
 				.slice()
 				.sort((a, b) => a.scheduleStartTime.localeCompare(b.scheduleStartTime));
-			out.push({ day: d, name: DAY_NAMES[d], isToday: d === new Date().getDay(), items });
+			out.push({ day: d, name: DAY_NAMES[d], isToday: d === todayJs, items });
 		}
 		return out;
 	});
 
-	const todayJs = $derived(new Date().getDay());
-
 	const nextClass = $derived.by(() => {
-		const now = new Date();
-		const todayMinutes = now.getHours() * 60 + now.getMinutes();
+		if (todayJs < 0) return null;
+
 		const todayItems = grouped[todayJs].items
 			.filter((c) => {
 				const [h, m] = c.scheduleStartTime.split(':').map(Number);
-				return h * 60 + m > todayMinutes;
+				return h * 60 + m > nowMinutes;
 			})
 			.sort((a, b) => a.scheduleStartTime.localeCompare(b.scheduleStartTime));
 		if (todayItems.length) return { item: todayItems[0], dayName: 'today' };
@@ -67,11 +109,8 @@
 
 	const countdown = $derived.by(() => {
 		if (!nextClass || nextClass.dayName !== 'today') return '';
-		const now = new Date();
 		const [h, m] = nextClass.item.scheduleStartTime.split(':').map(Number);
-		const target = new Date(now);
-		target.setHours(h, m, 0, 0);
-		const diff = Math.round((target.getTime() - now.getTime()) / 60000);
+		const diff = Math.round(h * 60 + m - nowMinutes);
 		if (diff <= 0) return 'now';
 		const hrs = Math.floor(diff / 60);
 		const mins = diff % 60;
@@ -140,7 +179,10 @@
 		loading = true;
 		error = null;
 		try {
-			classes = await getSchedule();
+			const schedule = await getSchedule();
+			classes = schedule.classes;
+			timezone = schedule.timezone;
+			currentTime = schedule.currentTime;
 		} catch (e: unknown) {
 			error = e instanceof Error && e.message ? e.message : 'Could not load schedule.';
 		} finally {
@@ -157,7 +199,7 @@
 	<header class="header">
 		<div>
 			<h1>My Schedule</h1>
-			<p class="muted">{today} · {classes.length} enrolled</p>
+			<p class="muted">{#if today}{today} · {/if}{classes.length} enrolled</p>
 		</div>
 	</header>
 

@@ -581,7 +581,11 @@ async def test_schedule_returns_the_enrolled_offering(
     )
 
     assert response.status_code == 200
-    offerings = response.json()["offerings"]
+    body = response.json()
+    # The schedule envelope carries the institution clock, not just the rows.
+    assert body["timezone"] == "UTC"
+    assert body["current_time"]
+    offerings = body["offerings"]
     assert len(offerings) == 1
     item = offerings[0]
     assert item["offering_id"] == stack["offering"].id
