@@ -1491,8 +1491,14 @@ as the list endpoint.
 
 |                  |                                                                                                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Response 200** | `{ offerings: [{ offering_id, course_id, course_code, course_name, program_code, year_level_label, semester, schedule_days, schedule_start_time, schedule_end_time, classroom_name, professor_name }] }` |
+| **Response 200** | `{ timezone, current_time, offerings: [{ offering_id, course_id, course_code, course_name, program_code, year_level_label, semester, schedule_days, schedule_start_time, schedule_end_time, classroom_name, professor_name }] }` |
 | **Errors**       | 404 `student_not_found` |
+
+`timezone` is the resolved `INSTITUTION_TIMEZONE`; `current_time` is the server instant in
+that zone as ISO-8601 with an offset. The row times stay naive wall clock (institution local)
+and are never converted. The client uses the pair to pick the institution's "today" and
+derive the next-class countdown without consulting the device weekday/time. Both fields are
+additive: a client that ignores them still receives the same `offerings`.
 
 ---
 
@@ -1572,11 +1578,11 @@ and primary lists without composing several calls.
 
 #### `GET /student/dashboard`
 
-|                  |                                                                                                     |
-| ---------------- | --------------------------------------------------------------------------------------------------- |
-| **Role**         | student                                                                                             |
-| **Response 200** | `{ compliance_rate, scans_today, total_scans, today_schedule: [...], recent_activity: [...] }`      |
-| **Errors**       | 404 `student_not_found` |
+|                  |                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Role**         | student                                                                                                                      |
+| **Response 200** | `{ timezone, current_time, compliance_rate, scans_today, total_scans, today_schedule: [...], recent_activity: [...] }`       |
+| **Errors**       | 404 `student_not_found`                                                                                                      |
 
 `today_schedule` entries are `{ offering_id, course_code, course_name, schedule_days,
 schedule_start_time, schedule_end_time, classroom_name, professor_name, status }`, sorted by
@@ -1584,6 +1590,15 @@ start time. `status` is `upcoming` | `in_progress` | `completed`. Unlike `scans_
 day bounds), the schedule's weekday filter and status labels use `INSTITUTION_TIMEZONE`,
 because class times are institution wall clock rather than instants. No migration and no
 new query: the service filters `GET /student/schedule`'s rows.
+
+`timezone` / `current_time` are the institution clock the initial statuses were labelled
+against; both are additive fields. `current_time` is ISO-8601 with an offset. An open
+dashboard advances `current_time` by monotonic elapsed time (never the device wall clock)
+and re-labels each row at the same boundaries: before `start` is `upcoming`, the start
+minute through one minute before `end` is `in_progress`, and `end` onward is `completed`.
+Once the anchored clock crosses midnight the response's rows describe the previous day, so
+the page keeps the server labels instead of re-labelling yesterday's classes against the
+new day's minute-of-day.
 
 #### `GET /professor/dashboard`
 

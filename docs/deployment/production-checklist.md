@@ -52,6 +52,7 @@
 | `FACE_EMBEDDING_VERSION`         | Yes      | `1`                        | Embedding format version                                      |
 | `DEFAULT_PRESENT_WINDOW_MINUTES` | Yes      | `5`                        | Course default                                                |
 | `DEFAULT_LATE_WINDOW_MINUTES`    | Yes      | `10`                       | Course default                                                |
+| `INSTITUTION_TIMEZONE`           | Yes      | `UTC`                      | zoneinfo name for class times, session scheduling, Today's Schedule, and the student timetable. An unknown one logs a warning and falls back to UTC |
 | `RISK_ABSENCE_RATE_HIGH`         | Yes      | `0.30`                     | D35                                                           |
 | `RISK_ABSENCE_RATE_MEDIUM`       | Yes      | `0.15`                     | D35                                                           |
 | `RISK_STREAK_GAPS_HIGH`          | Yes      | `3`                        | D35                                                           |

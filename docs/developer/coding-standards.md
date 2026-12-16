@@ -635,7 +635,7 @@ Filenames are **unprefixed** — the directory already namespaces the slice, so 
 
 ### 2.7 Shared Utilities
 
-Four concerns have exactly one implementation under `src/lib/shared/utils/`. Do not
+Five concerns have exactly one implementation under `src/lib/shared/utils/`. Do not
 re-introduce a local copy at a call site.
 
 | Utility       | Export                                                                                | Use for                                                         |
@@ -644,6 +644,7 @@ re-introduce a local copy at a call site.
 | `debounce.ts` | `debounce(fn, delay?)`, `SEARCH_DEBOUNCE_MS`                                          | Live-search inputs; the returned callable has `.cancel()`       |
 | `errors.ts`   | `describeError(error, fallback)`                                                      | Turning an unknown thrown value into a user-facing message      |
 | `format.ts`   | `formatLocalDateTime(value)`, `formatLocalDateTime(value, { date, time, separator })` | Any date/time rendering                                         |
+| `schedule.ts` | `meetsOn`, `meetingStatusAt`, `anchorClock`/`clockAt`, `zonedClock`, `formatInZone`   | Institution wall-clock schedule math and zone-formatted instants |
 
 - **Downloads** go through `file.ts` so the anchor/object-URL lifecycle and cleanup are
   identical everywhere. The object URL is revoked 60 s after a successful click
@@ -659,6 +660,12 @@ re-introduce a local copy at a call site.
   (admin tables, scan/history timestamps). Pass the options form for locale-aware
   rendering; `date: {}` reproduces a bare `toLocaleDateString()`. Do not inline
   `toLocaleDateString`/`toLocaleTimeString` in a page.
+- **Institution schedule math goes through `schedule.ts`.** Timetable class times are
+  wall-clock values in `INSTITUTION_TIMEZONE`, not instants. Resolve the institution's "today" and
+  meeting status with `zonedClock`/`meetsOn`/`meetingStatusAt`; anchor live labels with
+  `anchorClock` + `clockAt` using the server's `current_time` and `performance.now()`,
+  never `new Date().getDay()`/`getHours()`. `formatWallClock` renders the naive class
+  times; `formatInZone` renders an aware instant in the server's zone.
 
 ### 2.8 Shared List Controls and Request Races
 

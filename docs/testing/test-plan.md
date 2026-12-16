@@ -268,9 +268,10 @@
 
 | #       | Decision IDs | Case             | Preconditions                                        | Steps           | Expected Result                                                                   |
 | ------- | ------------ | ---------------- | ---------------------------------------------------- | --------------- | --------------------------------------------------------------------------------- |
-| S-SCH-1 | D4           | Month grid view  | Student enrolled in 2 courses with schedule_days=MWF | Open Schedule   | Month grid shows color-coded course pills on M/W/F cells                          |
-| S-SCH-2 | D4           | Day detail sheet | Past class day                                       | Tap on day cell | Detail cards show professor, program·year badge, status (attended/excused/absent) |
+| S-SCH-1 | D4           | Weekly timetable | Student enrolled in 2 courses with meetings on M/W/F | Open Schedule   | Weekly grid shows color-coded course blocks in the M/W/F columns with time and room; the institution's current day is highlighted |
+| S-SCH-2 | D4           | Next class card  | A meeting starts later today                         | Open Schedule   | Next class card names the next course and its meeting days; when it starts later today it also counts down in minutes |
 | S-SCH-3 | —            | Today's Schedule | Student has meetings today and on other weekdays     | Open Dashboard  | Only today's meetings appear, sorted by start time, each with Upcoming / In progress / Completed from the institution clock; an empty day shows "No classes scheduled for today." |
+| S-SCH-4 | —            | Institution clock | Device timezone/clock differs from the server; a class boundary passes while a page is open | Open Schedule and Dashboard; leave them open | Header date, today highlight, next-class countdown, and status labels follow the institution clock; a status flips within 30 s of its start/end boundary without a reload |
 
 ### 4.4 Profile / Settings
 
@@ -408,7 +409,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1175 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1176 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |
@@ -432,7 +433,7 @@ migration, never the model**.
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
 | Backup pipeline | host needs `openssl enc` with AEAD (`-aes-256-gcm`) | `performance-benchmarks.md` §7 — currently environment-blocked |
-| Frontend E2E tests | no Playwright suite yet; Vitest covers 349 unit/component cases in 45 files (thresholds 20/16/15/23) | manual |
+| Frontend E2E tests | no Playwright suite yet; Vitest covers 364 unit/component cases in 46 files (thresholds 20/16/15/23) | manual |
 
 CI **reports**; it only blocks a merge once all four jobs are added as required
 status checks in branch protection, which is repository settings rather than a
