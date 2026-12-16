@@ -14,7 +14,11 @@ import {
 	formatWallClock,
 	parseDateOnly,
 	formatInZone,
-	meetsOn
+	meetsOn,
+	meetingStatusAt,
+	anchorClock,
+	clockAt,
+	zonedClock
 } from './schedule';
 
 describe('schedule', () => {
@@ -115,5 +119,39 @@ describe('schedule', () => {
 		expect(formatInZone(null, 'UTC', {})).toBe('');
 		expect(formatInZone('bad', 'UTC', {})).toBe('');
 		expect(typeof formatInZone('2026-10-21T10:30:00Z', 'UTC', { hour: '2-digit', minute: '2-digit' })).toBe('string');
+	});
+	it('zonedClock resolves the institution weekday and minute-of-day', () => {
+		// 23:30 UTC on Monday is 07:30 on Tuesday in Manila.
+		expect(zonedClock('2026-12-14T23:30:00Z', 'Asia/Manila')).toEqual({
+			weekday: 2,
+			minutes: 7 * 60 + 30,
+			second: 0
+		});
+		// UTC keeps the same instant on Monday.
+		expect(zonedClock('2026-12-14T23:30:00Z', 'UTC')).toEqual({
+			weekday: 1,
+			minutes: 23 * 60 + 30,
+			second: 0
+		});
+		expect(zonedClock(null, 'UTC')).toBeNull();
+		expect(zonedClock('bad', 'UTC')).toBeNull();
+	});
+	it('anchorClock/clockAt advance by monotonic elapsed time', () => {
+		const anchor = anchorClock('2026-12-14T09:00:00Z', 1000);
+		expect(anchor).not.toBeNull();
+		expect(clockAt(anchor!, 0)).toBe('2026-12-14T09:00:00.000Z');
+		expect(clockAt(anchor!, 90_000)).toBe('2026-12-14T09:01:30.000Z');
+		// The API serialises aware instants with an offset, not always `Z`.
+		const manila = anchorClock('2026-12-14T17:00:00+08:00', 0);
+		expect(manila?.epochMs).toBe(Date.parse('2026-12-14T09:00:00Z'));
+		expect(anchorClock(null, 0)).toBeNull();
+		expect(anchorClock('bad', 0)).toBeNull();
+	});
+	it('meetingStatusAt mirrors the backend start/end boundaries', () => {
+		expect(meetingStatusAt('09:00:00', '10:00:00', 8 * 60 + 59)).toBe('upcoming');
+		expect(meetingStatusAt('09:00:00', '10:00:00', 9 * 60)).toBe('in_progress');
+		expect(meetingStatusAt('09:00:00', '10:00:00', 9 * 60 + 59)).toBe('in_progress');
+		expect(meetingStatusAt('09:00:00', '10:00:00', 10 * 60)).toBe('completed');
+		expect(meetingStatusAt('bad', '10:00:00', 9 * 60)).toBeNull();
 	});
 });

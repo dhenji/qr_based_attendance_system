@@ -39,11 +39,10 @@ import type {
 	ScheduleItemResponse,
 	StructureChangeResponse,
 	TokenResponse,
-	TodayScheduleStatus,
 	YearLevelResponse,
 } from '$lib/shared/types';
 import { DEFAULT_TERM_WEEKS } from '$lib/shared/constants/terms';
-import { meetsOn } from '$lib/shared/utils/schedule';
+import { meetsOn, meetingStatusAt, zonedClock } from '$lib/shared/utils/schedule';
 
 // Mock 204 No Content: the live client returns `undefined as T` for empty
 // responses, and callers issue these deletes as `del<void>`, so a mock
@@ -2430,38 +2429,51 @@ const MOCK_STUDENT_SCHEDULE: ScheduleItemResponse[] = [
 	},
 ];
 
-const mockScheduleStatus = (start: string, end: string): TodayScheduleStatus => {
-	const now = new Date();
-	const clock = [now.getHours(), now.getMinutes(), now.getSeconds()]
-		.map((part) => String(part).padStart(2, '0'))
-		.join(':');
-	if (clock < start) return 'upcoming';
-	if (clock >= end) return 'completed';
-	return 'in_progress';
+// Mock mode has no institution timezone, so the browser's zone stands in for
+// it. The envelope still carries the anchored instant, exactly like the live
+// API, so pages exercise their real institution-clock path instead of a
+// browser-clock shortcut.
+const mockInstitutionClock = (): {
+	timezone: string;
+	current_time: string;
+	clock: ReturnType<typeof zonedClock>;
+} => {
+	const current_time = new Date().toISOString();
+	const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+	return { timezone, current_time, clock: zonedClock(current_time, timezone) };
 };
 
-export const mockStudentDashboard: NonNullable<(typeof defs.StudentDashboardEndpoint)['mock']> = () => ({
-	compliance_rate: 0,
-	scans_today: 0,
-	total_scans: 0,
-	// The live dashboard filters the weekly timetable to the institution's
-	// current weekday. Mock mode has no institution timezone, so it uses the
-	// browser's weekday instead of always returning an empty list.
-	today_schedule: MOCK_STUDENT_SCHEDULE.filter((item) => meetsOn(item.schedule_days, new Date().getDay()))
-		.sort((a, b) => a.schedule_start_time.localeCompare(b.schedule_start_time))
-		.map((item) => ({
-			offering_id: item.offering_id,
-			course_code: item.course_code,
-			course_name: item.course_name,
-			schedule_days: item.schedule_days,
-			schedule_start_time: item.schedule_start_time,
-			schedule_end_time: item.schedule_end_time,
-			classroom_name: item.classroom_name,
-			professor_name: item.professor_name,
-			status: mockScheduleStatus(item.schedule_start_time, item.schedule_end_time),
-		})),
-	recent_activity: [],
-});
+export const mockStudentDashboard: NonNullable<(typeof defs.StudentDashboardEndpoint)['mock']> = () => {
+	const { timezone, current_time, clock } = mockInstitutionClock();
+	const weekday = clock?.weekday ?? new Date().getDay();
+	const minutes = clock?.minutes ?? 0;
+
+	return {
+		timezone,
+		current_time,
+		compliance_rate: 0,
+		scans_today: 0,
+		total_scans: 0,
+		// The live dashboard filters the weekly timetable to the institution's
+		// current weekday. Mock mode mirrors that with its stand-in zone.
+		today_schedule: MOCK_STUDENT_SCHEDULE.filter((item) => meetsOn(item.schedule_days, weekday))
+			.sort((a, b) => a.schedule_start_time.localeCompare(b.schedule_start_time))
+			.map((item) => ({
+				offering_id: item.offering_id,
+				course_code: item.course_code,
+				course_name: item.course_name,
+				schedule_days: item.schedule_days,
+				schedule_start_time: item.schedule_start_time,
+				schedule_end_time: item.schedule_end_time,
+				classroom_name: item.classroom_name,
+				professor_name: item.professor_name,
+				status:
+					meetingStatusAt(item.schedule_start_time, item.schedule_end_time, minutes) ??
+					'upcoming',
+			})),
+		recent_activity: [],
+	};
+};
 
 export const mockAdminDashboard: NonNullable<(typeof defs.AdminDashboardEndpoint)['mock']> = () => ({
 	student_count: 0,
@@ -2557,9 +2569,10 @@ export const mockUploadPresigned: NonNullable<(typeof defs.UploadPresignedEndpoi
 
 export const mockStudentFaceEmbedding: NonNullable<(typeof defs.StudentFaceEmbeddingEndpoint)['mock']> = () => undefined;
 
-export const mockStudentSchedule: NonNullable<(typeof defs.StudentScheduleEndpoint)['mock']> = () => ({
-	offerings: MOCK_STUDENT_SCHEDULE,
-});
+export const mockStudentSchedule: NonNullable<(typeof defs.StudentScheduleEndpoint)['mock']> = () => {
+	const { timezone, current_time } = mockInstitutionClock();
+	return { timezone, current_time, offerings: MOCK_STUDENT_SCHEDULE };
+};
 
 export const mockProfessorProfile: NonNullable<(typeof defs.ProfessorProfileEndpoint)['mock']> = () => ({
 	id: 1,

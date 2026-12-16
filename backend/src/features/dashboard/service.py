@@ -138,6 +138,8 @@ class DashboardService:
         )
 
         return StudentDashboardResponse(
+            timezone=str(zone),
+            current_time=now,
             compliance_rate=history.summary.compliance_rate,
             scans_today=await self._scans_today(student.id),
             total_scans=await self._total_scans(student.id),

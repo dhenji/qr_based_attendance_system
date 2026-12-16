@@ -61,6 +61,11 @@ export interface TodayScheduleEntryResponse {
 }
 
 export interface StudentDashboardResponse {
+  // Institution clock the `today_schedule` statuses were labelled against.
+  // The page advances `current_time` with monotonic elapsed time, so an open
+  // dashboard re-labels rows without trusting the device clock.
+  timezone: string;
+  current_time: string;
   compliance_rate: number;
   scans_today: number;
   total_scans: number;
@@ -88,7 +93,19 @@ export interface ScheduleItemResponse {
 }
 
 export interface ScheduleResponse {
+  // Institution clock the wall-clock schedule belongs to. The page uses these
+  // to pick "today" and the next-class countdown; it never reads the device
+  // weekday or hours for schedule logic.
+  timezone: string;
+  current_time: string;
   offerings: ScheduleItemResponse[];
+}
+
+// getSchedule() view-model: the rows plus the server clock that anchors them.
+export interface StudentSchedule {
+  timezone: string;
+  currentTime: string;
+  classes: ScheduledClass[];
 }
 
 // ScheduledClass is the camelCase view-model pages render.

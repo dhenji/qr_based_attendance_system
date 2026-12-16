@@ -12,8 +12,17 @@
 	} from '$lib/features/student/store.svelte';
 	import DashboardStats from '$lib/features/student/components/DashboardStats.svelte';
 	import { Routes } from '$lib/shared/constants/routes';
-	import { formatLocalDateTime } from '$lib/shared/utils/format';
-	import { formatWallClock } from '$lib/shared/utils/schedule';
+	import {
+		anchorClock,
+		clockAt,
+		CLOCK_TICK_MS,
+		formatInZone,
+		formatWallClock,
+		meetingStatusAt,
+		zonedClock,
+		zonedDateInputValue,
+		type ClockAnchor
+	} from '$lib/shared/utils/schedule';
 	import type { TodayScheduleStatus } from '$lib/shared/types';
 
 	// `today_schedule` is already filtered to the institution's weekday and
@@ -30,23 +39,75 @@
 
 	const firstName = $derived(studentState.student?.firstName ?? 'Student');
 
+	// The server labels each schedule row at request time, which goes stale
+	// while the page stays open. Anchor that instant to the monotonic clock and
+	// re-label locally: the device's wall clock/zone never participates, so a
+	// skewed device cannot move a class between statuses.
+	let elapsedMs = $state(0);
+	let clockAnchor = $state<ClockAnchor | null>(null);
+
+	$effect(() => {
+		const current = studentState.dashboard.current_time;
+		const timezone = studentState.dashboard.timezone;
+		if (!current || !timezone) {
+			clockAnchor = null;
+			elapsedMs = 0;
+			return;
+		}
+
+		const startedAt = performance.now();
+		clockAnchor = anchorClock(current, startedAt);
+		elapsedMs = 0;
+		const id = window.setInterval(() => {
+			elapsedMs = performance.now() - startedAt;
+		}, CLOCK_TICK_MS);
+		return () => window.clearInterval(id);
+	});
+
+	const nowIso = $derived(clockAnchor === null ? null : clockAt(clockAnchor, elapsedMs));
+
 	const today = $derived(
-		formatLocalDateTime(new Date(), {
-			date: {
-				weekday: 'long',
-				year: 'numeric',
-				month: 'long',
-				day: 'numeric',
-			}
-		})
+		nowIso === null
+			? ''
+			: formatInZone(nowIso, studentState.dashboard.timezone, {
+					weekday: 'long',
+					year: 'numeric',
+					month: 'long',
+					day: 'numeric',
+				})
 	);
+
+	// Server status is the fallback only when the clock/row cannot be parsed,
+	// or once the anchored clock has crossed midnight: `today_schedule` is the
+	// server's day, so re-labelling yesterday's rows against a new day's minutes
+	// would resurrect them as "upcoming".
+	const scheduleRows = $derived.by(() => {
+		const dashboard = studentState.dashboard;
+		if (nowIso === null) return dashboard.today_schedule;
+		const clock = zonedClock(nowIso, dashboard.timezone);
+		if (clock === null) return dashboard.today_schedule;
+
+		const serverDay = zonedDateInputValue(dashboard.current_time, dashboard.timezone);
+		const currentDay = zonedDateInputValue(nowIso, dashboard.timezone);
+		if (serverDay && currentDay && serverDay !== currentDay) return dashboard.today_schedule;
+
+		return dashboard.today_schedule.map((entry) => ({
+			...entry,
+			status:
+				meetingStatusAt(
+					entry.schedule_start_time,
+					entry.schedule_end_time,
+					clock.minutes
+				) ?? entry.status,
+		}));
+	});
 </script>
 
 <div class="dashboard">
 	<header class="header">
 		<div>
 			<h1>Welcome, {firstName}</h1>
-			<p class="muted">{today}</p>
+			{#if today}<p class="muted">{today}</p>{/if}
 		</div>
 	</header>
 
@@ -80,9 +141,9 @@
 				<Skeleton height={14} width="72%" />
 				<Skeleton height={14} width="48%" />
 			</div>
-		{:else if studentState.dashboard.today_schedule.length > 0}
+		{:else if scheduleRows.length > 0}
 			<ul>
-				{#each studentState.dashboard.today_schedule as entry (entry.offering_id)}
+				{#each scheduleRows as entry (entry.offering_id)}
 					<li>
 						<div class="class-info">
 							<strong class="mono-data">{entry.course_code}</strong> — {entry.course_name}

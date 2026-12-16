@@ -1,11 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import type { TodayScheduleEntryResponse } from '$lib/shared/types';
+import { CLOCK_TICK_MS } from '$lib/shared/utils/schedule';
 
 const state = vi.hoisted(() => ({
 	studentState: {
 		student: { firstName: 'John' },
 		dashboard: {
+			timezone: 'UTC',
+			current_time: '2026-12-14T09:15:00Z',
 			compliance_rate: 0.85,
 			scans_today: 3,
 			total_scans: 42,
@@ -45,7 +49,13 @@ const entry = (
 
 describe('student dashboard Today\'s Schedule', () => {
 	beforeEach(() => {
+		state.studentState.dashboard.timezone = 'UTC';
+		state.studentState.dashboard.current_time = '2026-12-14T09:15:00Z';
 		state.studentState.dashboard.today_schedule = [];
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
 	});
 
 	it('shows the exact empty-state copy for a day without classes', () => {
@@ -96,5 +106,111 @@ describe('student dashboard Today\'s Schedule', () => {
 		expect(rows[0]).toHaveTextContent('Room 301');
 		expect(rows[1]).toHaveTextContent('MATH202');
 		expect(rows[2]).toHaveTextContent('PHYS101');
+	});
+
+	it('renders the header date in the institution timezone', () => {
+		state.studentState.dashboard.timezone = 'Asia/Manila';
+		// 23:30 UTC on the 14th is 07:30 on Tuesday the 15th in Manila.
+		state.studentState.dashboard.current_time = '2026-12-14T23:30:00Z';
+
+		render(Page);
+
+		expect(screen.getByText(/December 15, 2026/)).toBeInTheDocument();
+		expect(screen.queryByText(/December 14, 2026/)).not.toBeInTheDocument();
+	});
+
+	it('flips a class from upcoming to in progress at the start boundary', async () => {
+		vi.useFakeTimers();
+		state.studentState.dashboard.current_time = '2026-12-14T08:59:45Z';
+		state.studentState.dashboard.today_schedule = [
+			entry({ schedule_start_time: '09:00:00', schedule_end_time: '10:00:00' })
+		];
+
+		render(Page);
+		await tick();
+		expect(screen.getByText('Upcoming')).toBeInTheDocument();
+
+		await vi.advanceTimersByTimeAsync(CLOCK_TICK_MS);
+		await tick();
+
+		expect(screen.getByText('In progress')).toBeInTheDocument();
+	});
+
+	it('flips a class from in progress to completed at the end boundary', async () => {
+		vi.useFakeTimers();
+		state.studentState.dashboard.current_time = '2026-12-14T09:59:45Z';
+		state.studentState.dashboard.today_schedule = [
+			entry({ schedule_start_time: '09:00:00', schedule_end_time: '10:00:00' })
+		];
+
+		render(Page);
+		await tick();
+		expect(screen.getByText('In progress')).toBeInTheDocument();
+
+		await vi.advanceTimersByTimeAsync(CLOCK_TICK_MS);
+		await tick();
+
+		expect(screen.getByText('Completed')).toBeInTheDocument();
+	});
+
+	it('ignores a skewed device clock', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2020-01-01T00:00:00Z'));
+
+		render(Page);
+
+		expect(screen.getByText(/December 14, 2026/)).toBeInTheDocument();
+		expect(screen.queryByText(/January 1, 2020/)).not.toBeInTheDocument();
+	});
+
+	it('keeps statuses on the institution clock when the device clock is skewed', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2020-01-01T00:00:00Z'));
+		state.studentState.dashboard.current_time = '2026-12-14T09:15:00Z';
+		state.studentState.dashboard.today_schedule = [
+			entry({ schedule_start_time: '09:00:00', schedule_end_time: '10:00:00' })
+		];
+
+		render(Page);
+
+		expect(screen.getByText('In progress')).toBeInTheDocument();
+		expect(screen.queryByText('Upcoming')).not.toBeInTheDocument();
+		expect(screen.queryByText('Completed')).not.toBeInTheDocument();
+	});
+
+	it('keeps the server labels after midnight instead of resurrecting yesterday', async () => {
+		vi.useFakeTimers();
+		state.studentState.dashboard.current_time = '2026-12-14T23:59:45Z';
+		state.studentState.dashboard.today_schedule = [
+			entry({
+				schedule_start_time: '23:00:00',
+				schedule_end_time: '23:59:00',
+				status: 'completed'
+			})
+		];
+
+		render(Page);
+		await tick();
+		expect(screen.getByText('Completed')).toBeInTheDocument();
+
+		// Cross midnight in the institution's zone: the response's schedule
+		// still describes the 14th, so the rows must not be re-labelled against
+		// the 15th's minute-of-day (which would read "Upcoming").
+		await vi.advanceTimersByTimeAsync(CLOCK_TICK_MS);
+		await tick();
+
+		expect(screen.getByText('Completed')).toBeInTheDocument();
+		expect(screen.queryByText('Upcoming')).not.toBeInTheDocument();
+	});
+
+	it('clears the status ticker on unmount', () => {
+		vi.useFakeTimers();
+		const clearSpy = vi.spyOn(window, 'clearInterval');
+
+		const { unmount } = render(Page);
+		unmount();
+
+		expect(clearSpy).toHaveBeenCalled();
+		clearSpy.mockRestore();
 	});
 });

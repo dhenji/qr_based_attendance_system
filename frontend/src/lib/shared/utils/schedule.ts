@@ -238,6 +238,106 @@ export const meetsOn = (days: string | null | undefined, jsWeekday: number): boo
 	return (days ?? '').trim().toUpperCase().includes(letter);
 };
 
+// Where one meeting's wall-clock interval sits relative to the institution's
+// current minute-of-day. Mirrors `_schedule_status` in
+// `features/dashboard/service.py`: the start minute is in progress and the end
+// minute is completed. Null for an unparsable interval so callers can fall back
+// to the server's label instead of inventing one.
+export type MeetingStatus = 'upcoming' | 'in_progress' | 'completed';
+
+export const meetingStatusAt = (
+	start: string,
+	end: string,
+	minutesOfDay: number
+): MeetingStatus | null => {
+	const from = parseTimeToMinutes(start);
+	const to = parseTimeToMinutes(end);
+	if (from === null || to === null) return null;
+	if (minutesOfDay < from) return 'upcoming';
+	if (minutesOfDay >= to) return 'completed';
+	return 'in_progress';
+};
+
+// One reading of a wire timestamp. The API sends an offset for aware instants;
+// a value without one is read as UTC rather than the device's local zone, so a
+// shifted device cannot move the instant. Null means "not a timestamp".
+const asInstant = (iso: string | null): Date | null => {
+	if (iso === null) return null;
+	const normalizedIso = /[zZ]|[+-]\d{2}:?\d{2}$/u.test(iso) ? iso : `${iso}Z`;
+	const instant = new Date(normalizedIso);
+	return Number.isNaN(instant.getTime()) ? null : instant;
+};
+
+// How often open pages re-read the anchored institution clock. Statuses are
+// minute-precision, so 30 s is frequent enough to flip at the boundary without
+// a per-second render.
+export const CLOCK_TICK_MS = 30_000;
+
+// An instant anchored to the server's `current_time`, advanced by the browser's
+// monotonic clock rather than its wall clock. A device whose date/time is wrong
+// still counts elapsed time correctly, so it cannot move a class between
+// upcoming/in progress/completed or miss midnight in the institution's zone.
+export interface ClockAnchor {
+	/** Epoch milliseconds of the server's `current_time`. */
+	epochMs: number;
+	/** `performance.now()` captured when the server clock was anchored. */
+	monotonicMs: number;
+}
+
+export const anchorClock = (
+	iso: string | null,
+	monotonicMs: number
+): ClockAnchor | null => {
+	const instant = asInstant(iso);
+	if (instant === null) return null;
+	return { epochMs: instant.getTime(), monotonicMs };
+};
+
+// The anchored instant after `elapsedMs` of monotonic time, as an ISO string.
+export const clockAt = (anchor: ClockAnchor, elapsedMs: number): string =>
+	new Date(anchor.epochMs + elapsedMs).toISOString();
+
+export interface ZonedClock {
+	/** JavaScript weekday index in the zone (0 = Sunday). */
+	weekday: number;
+	/** Minutes since midnight in the zone. */
+	minutes: number;
+	/** Second within the minute in the zone. */
+	second: number;
+}
+
+// The weekday and minute-of-day an instant reads in a named zone. This is what
+// a page comparing `schedule_days`/`schedule_start_time` needs, and it never
+// consults the browser's own clock or timezone. Null when the instant cannot be
+// read; an unknown zone falls back to UTC, matching `formatInZone`.
+export const zonedClock = (
+	iso: string | null,
+	timeZone: string
+): ZonedClock | null => {
+	const parts = zonedParts(iso, timeZone, {
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		second: '2-digit',
+		hourCycle: 'h23'
+	});
+	if (parts === null) return null;
+	const { year, month, day, hour, minute, second } = parts;
+	if (!year || !month || !day || !hour || !minute || !second) return null;
+
+	const weekday = new Date(
+		Date.UTC(Number(year), Number(month) - 1, Number(day))
+	).getUTCDay();
+
+	return {
+		weekday,
+		minutes: Number(hour) * 60 + Number(minute),
+		second: Number(second)
+	};
+};
+
 // Institution wall clock ("09:00:00") -> a readable 12-hour clock ("9:00 AM").
 // Class times are naive wall clock in `INSTITUTION_TIMEZONE`, not instants,
 // so they are formatted and never converted. An unparsable value is returned
@@ -264,17 +364,14 @@ export const parseDateOnly = (value: string): Date | null => {
 // An instant rendered in a named zone. The browser's own zone is not the
 // institution's (D94), so the zone comes from the server and the instant is
 // formatted in it — never converted by hand. An unknown zone falls back to
-// the browser's, and an unparsable instant reads as an empty string.
+// UTC, and an unparsable instant reads as an empty string.
 export const formatInZone = (
 	iso: string | null,
 	timeZone: string,
 	options: Intl.DateTimeFormatOptions
 ): string => {
-	if (iso === null) return '';
-	const normalizedIso =
-		/[zZ]|[+-]\d{2}:?\d{2}$/u.test(iso) ? iso : `${iso}Z`;
-	const instant = new Date(normalizedIso);
-	if (Number.isNaN(instant.getTime())) return '';
+	const instant = asInstant(iso);
+	if (instant === null) return '';
 	const zone = timeZone && timeZone.trim() !== '' ? timeZone : 'UTC';
 
 	try {
@@ -293,11 +390,8 @@ const zonedParts = (
 	timeZone: string,
 	options: Intl.DateTimeFormatOptions
 ): Record<string, string> | null => {
-	if (iso === null) return null;
-	const normalizedIso =
-		/[zZ]|[+-]\d{2}:?\d{2}$/u.test(iso) ? iso : `${iso}Z`;
-	const instant = new Date(normalizedIso);
-	if (Number.isNaN(instant.getTime())) return null;
+	const instant = asInstant(iso);
+	if (instant === null) return null;
 	const zone = timeZone && timeZone.trim() !== '' ? timeZone : 'UTC';
 
 	let formatted: Intl.DateTimeFormatPart[];

@@ -39,6 +39,10 @@ const toStoreItem = (row: StudentHistoryRow): SessionHistoryItem => ({
 });
 
 const EMPTY_DASHBOARD: StudentDashboardResponse = {
+	// No server clock yet (loading or a failed dashboard leg). The page omits
+	// date-dependent labels rather than substituting the device clock.
+	timezone: '',
+	current_time: '',
 	compliance_rate: 0,
 	scans_today: 0,
 	total_scans: 0,

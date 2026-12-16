@@ -13,13 +13,15 @@ from __future__ import annotations
 import base64
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import Settings, get_settings
 from core.security import hash_password, verify_password
+from core.timezones import resolve_timezone
 
 from shared.assignments import active_assignment_clause
 from shared.audit import record_audit
@@ -256,8 +258,9 @@ def parse_roster_csv(
 
 
 class StudentService:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
         self._session = session
+        self._settings = settings or get_settings()
         self._students: BaseCRUD[Student] = BaseCRUD(Student, session)
         self._programs: BaseCRUD[Program] = BaseCRUD(Program, session)
         self._years: BaseCRUD[YearLevel] = BaseCRUD(YearLevel, session)
@@ -361,6 +364,11 @@ class StudentService:
         `offering_id ASC` order (presentation sorting stays frontend-side).
         Professor names resolve to the current primary assignment, else the
         latest current assignment, else None. Read-only: no rows written.
+
+        The envelope also carries the institution clock. Class times are
+        wall-clock values in `INSTITUTION_TIMEZONE`, so the client needs the
+        server's zone and instant to decide which day is "today" without
+        falling back to the device clock.
         """
         student: Student | None = await self._students.get_by(user_id=user_id)
 
@@ -373,8 +381,14 @@ class StudentService:
             [row[0] for row in rows]
         )
 
+        zone = resolve_timezone(
+            self._settings.institution_timezone, label="institution timezone"
+        )
+
         return ScheduleResponse(
-            offerings=[_to_schedule_item(row, names) for row in rows]
+            timezone=str(zone),
+            current_time=datetime.now(zone),
+            offerings=[_to_schedule_item(row, names) for row in rows],
         )
 
     async def _schedule_professor_names(
