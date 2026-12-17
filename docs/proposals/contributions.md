@@ -92,7 +92,7 @@ The contribution is the _grading protocol_ — deterministic, explainable and of
 
 This separates _what the protocol guarantees_ (replay, photo, distortion) from _what it cannot claim_ (biometric identity, twin separation) — a defensible, quantitative boundary.
 
-**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 97 test files and 1210 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
+**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 97 test files and 1215 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
 
 Until it lands, the honest statement is that the liveness layers are **unmeasured**: this project cannot yet say what fraction of printed photos or screen replays it rejects, because it has never tried any.
 
@@ -104,7 +104,7 @@ Until it lands, the honest statement is that the liveness layers are **unmeasure
 
 - **The feature engineering is built for this data regime, not for a clean table.** Standard forecasting assumes complete, timely, trusted data; this source is delayed, batched and partially pending (D16).
 - **Heuristic thresholds, env-configurable** (D35) — `core/config.py`: `risk_absence_rate_high=0.30` → high, `risk_streak_gaps_high=3` → high, `risk_sync_lag_high=5` → medium, `risk_trend_negative=-0.05` → medium, plus an added `risk_absence_rate_medium=0.15`. First matching rule wins, higher severity first.
-- **A daily batch job** (`features/analytics/batch.py`, APScheduler cron `RISK_BATCH_CRON`, default `0 2 * * *`) scores every active enrollment and writes `student_risk_scores`. It commits its own transaction — the services only `flush()`, and a cron run has no request to commit for it. `RISK_BATCH_WORKERS` shards the scoring across threads, order-preservingly.
+- **A daily batch job** (`features/analytics/batch.py`, APScheduler cron `RISK_BATCH_CRON`, default `0 2 * * *`) scores every active enrollment and writes `student_risk_scores`. It commits its own transaction — services only `flush()` apart from the documented durable-bookkeeping exceptions, and a cron run has no request to commit for it. `RISK_BATCH_WORKERS` shards the scoring across threads, order-preservingly.
 - **The implementation goes beyond the original description**: a weighted `risk_probability` blend (weights summing to 1.0) alongside the categorical level, a `student_risk_scores_staging` table with a scoped `promote` action, a `refresh_risk` recompute, an at-risk list, and a CSV export.
 - **Two rate metrics everywhere** (D36), from a single definition (`shared/rates.py::attendance_rates`): **Compliance Rate** = present / enrolled (the default, strict — present and nothing else) and **Participation Rate** = (present + late + excused) / enrolled.
 - **Visualization is hand-rolled SVG, not Chart.js** — `frontend/src/lib/features/report/components/ReportTrendChart.svelte` and `ReportBarChart.svelte`. ADR-041 specified Chart.js; ADR-091 amends it to describe what ships, and this entry follows the code.

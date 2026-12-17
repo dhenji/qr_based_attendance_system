@@ -31,7 +31,8 @@ domain and data; domain and data depend on nothing above.
 - Routers never touch the DB; they depend on `AttendanceServiceDep`
   (`api/deps.py`).
 - Services only `flush()`; commit/rollback is owned by `_get_db`
-  (`api/deps.py`).
+  (`api/deps.py`), except documented durable-bookkeeping sessions (ADR-064,
+  ADR-093, ADR-100).
 - Domain helpers are pure functions or methods on the service with no I/O.
 - `shared/rates.py::attendance_rates` is the single rate definition; do not
   re-derive per feature (D79/D27).

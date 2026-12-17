@@ -1619,9 +1619,10 @@ assignment.
 >
 > **Full Backup** (D39): pg_dump custom format of EVERY table — nothing
 > excluded by default — compressed, encrypted AES-256-GCM with key from
-> env. Retention: last 30 daily + 12 monthly. All backups logged in
-> `backup_log`. Storage: local (dev) / S3-compatible (prod) via
-> `BACKUP_STORAGE_TYPE`.
+> env. Retention: last 30 daily + 12 monthly completed backups. All backup runs
+> (including failures) are recorded in `backup_log` and audited in `audit_logs`;
+> only completed backups can be downloaded. Storage: local (dev) / S3-compatible
+> (prod) via `BACKUP_STORAGE_TYPE`.
 >
 > **Analytics Export**: separate aggregated CSV/PDF download of reporting
 > data — does not touch backup infrastructure.

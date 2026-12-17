@@ -326,7 +326,7 @@ ProgramServiceDep = Annotated[ProgramService, Depends(_get_program_service)]
   carries counts or collections is built as `ProgramRead(**self._read_fields(row))`.
 - **Sensitive mutations call `record_audit(...)`** in the caller's transaction, so the audit
   row rolls back with the change it describes.
-- **`await session.flush()` after writes — never `commit()` and never `refresh()`**
+- **`await session.flush()` after writes — never `commit()` and never `refresh()`** (the durable-bookkeeping exceptions below use their own short-lived session)
 - Raise **domain exceptions** from `exceptions.py` — never `HTTPException`, never a raw
   `ValueError`. Only `AppException` subclasses reach the client's `{detail: {code, message}}`
   envelope; `HTTPException` belongs to the auth layer in `api/deps.py`.
@@ -336,6 +336,10 @@ ProgramServiceDep = Annotated[ProgramService, Depends(_get_program_service)]
 > the `_get_db` dependency (`backend/src/api/deps.py`), which commits on success
 > and rolls back on any `AppException`. A service-level commit breaks that
 > rollback contract and makes `flush`-then-raise patterns silently persist.
+> The only sanctioned exceptions are durable bookkeeping that must outlive the
+> failed caller's rollback: lockout bookkeeping (ADR-064), attendance attempt
+> counters (ADR-093), and failed-backup bookkeeping (ADR-100), each on its own
+> short-lived session.
 
 **Done:**
 
@@ -714,7 +718,7 @@ re-deciding *whether* to mock. `PUBLIC_API_URL` is optional and falls back to
 3. alembic revision      → generate migration
 4. alembic upgrade       → apply migration
 5. schema.py             → write Pydantic schemas
-6. service.py            → write business logic (flush, never commit)
+6. service.py            → write business logic (flush; commit only documented durable bookkeeping)
 7. router.py             → write endpoints, prefix baked in
 8. api/router.py         → mount router (no prefix= argument)
 9. tests                 → write tests (pytest; pytest.ini sets testpaths + asyncio_mode=auto)
@@ -735,7 +739,7 @@ re-deciding *whether* to mock. `PUBLIC_API_URL` is optional and falls back to
 | Router prefix    | matches API contract, baked into the router; mounted with no `prefix=`                                                      | `/admin/programs`                               |
 | Second prefix    | feature spans two mounts → second `APIRouter` in its own module (`admin_router.py`, `offering_router.py`)                    | `features/student/admin_router.py`              |
 | Session dep      | `DbSession` (`Annotated[AsyncSession, Depends(_get_db, scope="function")]`; there is no public `get_db`) | `DbSession`                                     |
-| Transactions     | `flush()` in services; the single `commit()` lives in `_get_db`, function-scoped so it lands before the response (ADR-098) | —                                               |
+| Transactions     | `flush()` in services; the single `commit()` lives in `_get_db`, function-scoped so it lands before the response (ADR-098); durable bookkeeping is the documented exception (ADR-064/093/100) | —                                               |
 | Frontend store   | one `store.svelte.ts` per slice; `$state` runes inside                                                                   | `store.svelte.ts`                              |
 | Frontend service | camelCase verbs, `const` arrow exports, no `fetch` outside the client                                                     | `listPrograms()`, `openSession()`              |
 | Frontend schema  | Zod; `<scope><Entity><Action>Schema` + a PascalCase `…Input` inferred type                                              | `adminStudentCreateSchema`, `AdminStudentCreateInput` |

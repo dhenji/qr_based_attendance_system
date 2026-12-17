@@ -1314,8 +1314,9 @@
   was never reached** — account lockout did not work at all. No test covered it.
   Lockout bookkeeping now runs through `_lockout_transaction`, which opens its
   own session and commits, the same shape ADR-063 gave the cron adapters. This
-  is the one deliberate exception to "services only `flush()`", and it exists
-  because the alternative is a security control that silently does nothing.
+  is a deliberate exception to "services only `flush()`" (later joined by
+  ADR-093 and ADR-100), and it exists because the alternative is a security
+  control that silently does nothing.
   `lock`, `login_failed` and `unlock` rows are written there, with
   `performed_by = None` since no actor is authenticated at that point.
 - **Known limitations, stated rather than inherited:**
@@ -2629,3 +2630,40 @@
   Python dependency.
   (3) *One GCM operation over the whole file.* Rejected: multi-GB dumps would
   be buffered in memory.
+
+### ADR-100: Durable Failure Bookkeeping for Backup Runs
+
+- **Decision:** A failed backup run commits its `failed` `backup_log` row and
+  matching `audit_logs` row in an independent transaction, not the caller's
+  transaction, and removes the pending `started` row from the caller's
+  session. The failed audit snapshot carries the same keys as a completed run
+  plus `error`; manual failures attribute the admin (`performed_by=actor_id`),
+  and cron failures are anonymous (`performed_by IS NULL`). A failure while
+  writing this bookkeeping is logged and never masks the original
+  pipeline/storage exception.
+- **Date:** 2026-12-17
+- **Status:** Accepted
+- **Context:** `SystemService.run_backup` flushed a `failed` row before
+  re-raising, but `_get_db` rolls back on any exception and
+  `run_scheduled_backup` explicitly rolls back its session. Production
+  failures therefore left no `backup_log` row (and no audit row),
+  contradicting the pipeline contract, the admin Backup panel, and monitoring
+  queries (issue #522).
+- **Consequences:** Failure outcomes survive request and cron rollbacks, so
+  admins and SLO queries see them and failed rows remain non-downloadable on
+  both local and S3 storage (`read_backup_bytes` rejects any non-completed row
+  before touching storage). No migration; success path, HTTP statuses, lock
+  behavior, and retention are unchanged. The independent session is the
+  deliberate exception to the flush-only service rule and resolves the engine
+  through `AsyncSession.bind` (`AsyncEngine`, or `AsyncConnection.engine` for
+  a connection-bound caller), mirroring the durable attendance attempt counter
+  (ADR-093) and lockout bookkeeping (ADR-064). A cron run missing
+  `BACKUP_ENCRYPTION_KEY` still skips before touching the database and logs
+  `CRITICAL`.
+- **Alternatives considered:**
+  (1) *Commit the caller's session before re-raising.* Rejected: violates the
+  flush-only service rule and would commit unrelated request writes.
+  (2) *Update the failed row in a background task.* Rejected: adds
+  scheduling/lifecycle complexity and can race process shutdown.
+  (3) *Drop failed rows and rely on logs only.* Rejected: regresses the
+  admin panel and database-backed monitoring contract.

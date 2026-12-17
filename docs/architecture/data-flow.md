@@ -242,7 +242,7 @@ sequenceDiagram
 
 ---
 
-## 5. Backup Pipeline (D39)
+## 5. Backup Pipeline (D39, ADR-100)
 
 ```mermaid
 sequenceDiagram
@@ -250,44 +250,43 @@ sequenceDiagram
     participant API as Server API
     participant DB as PostgreSQL
     participant FS as Storage (local/S3)
-    participant LOG as backup_log table
+    participant AUD as audit_logs table
 
     ADM->>API: POST /admin/backups
-    API->>DB: INSERT INTO backup_log (kind='full', status='started', started_at=now())
+    API->>DB: INSERT INTO backup_log<br>(filename='backup_{timestamp}.sql.gz.enc', kind='full',<br>status='started', started_at=now())
     DB-->>API: backup_log.id
 
-    API->>DB: pg_dump -Fc --compress=9<br>→ stdout
-    DB-->>API: Binary dump stream
+    alt Success
+        API->>DB: pg_dump -Fc --no-owner --no-privileges -d <libpq_url><br>(--exclude-table-data=otp_codes optional)<br>→ work file
+        DB-->>API: Custom-format dump
 
-    API->>API: gzip compress
-    API->>API: AES-256-GCM encrypt<br>(key from BACKUP_ENCRYPTION_KEY env,<br>key_version from BACKUP_ENCRYPTION_KEY_VERSION)
-    API->>API: Generate SHA-256 sidecar
+        API->>API: gzip compress (configured level)
+        API->>API: AES-256-GCM encrypt<br>(key from BACKUP_ENCRYPTION_KEY env,<br>key_version from BACKUP_ENCRYPTION_KEY_VERSION)
+        API->>API: Generate SHA-256 sidecar
 
-    API->>FS: Write encrypted file<br>filename: backup_{timestamp}.dump.enc
-    API->>FS: Write sidecar<br>filename: backup_{timestamp}.dump.enc.sha256
+        API->>FS: Write encrypted file<br>filename: backup_{timestamp}.sql.gz.enc
+        API->>FS: Write sidecar<br>filename: backup_{timestamp}.sql.gz.enc.sha256
 
-    API->>DB: UPDATE backup_log SET<br>filename = '...',<br>size_bytes = ...,<br>sha256 = '...',<br>storage_backend = 'local',<br>encryption_key_version = N,<br>finished_at = now(),<br>status = 'completed'
+        API->>DB: UPDATE backup_log SET<br>size_bytes = ..., sha256 = '...',<br>finished_at = now(), status = 'completed'
+        API->>AUD: INSERT INTO audit_logs<br>(action='create', entity_type='backup',<br>entity_id=backup_log.id, new_value=completed snapshot)
 
-    API-->>ADM: 202 {backup_id}
+        Note over API,FS: Retention prune (completed rows only;<br>30 daily / 12 monthly; first-of-month rows are monthly anchors;<br>never prunes below 2 remaining rows)
 
-    Note over API,LOG: Retention prune (daily)
+        API->>DB: SELECT * FROM backup_log ORDER BY finished_at
+        DB-->>API: backup_log rows
 
-    API->>DB: SELECT * FROM backup_log<br>WHERE kind = 'full'<br>AND finished_at < now() - INTERVAL '30 days'<br>AND EXTRACT(day FROM finished_at) != 1
-    DB-->>API: Old daily backups to prune
+        loop For each expired backup (completed only)
+            API->>FS: DELETE stored file (+ local sidecar)
+            API->>DB: DELETE FROM backup_log WHERE id = ?
+        end
 
-    loop For each expired backup
-        API->>FS: DELETE file + sidecar
-        API->>DB: DELETE FROM backup_log WHERE id = ?
-    end
-
-    Note over API,LOG: Retention prune (monthly — keep last 12)
-
-    API->>DB: SELECT * FROM backup_log<br>WHERE kind = 'full'<br>AND EXTRACT(day FROM finished_at) = 1<br>AND finished_at < now() - INTERVAL '12 months'
-    DB-->>API: Old monthly backups to prune
-
-    loop For each expired monthly
-        API->>FS: DELETE file + sidecar
-        API->>DB: DELETE FROM backup_log WHERE id = ?
+        API-->>ADM: 202 {backup_id, status: "started"}
+    else Pipeline or storage failure
+        API->>DB: DELETE pending started row (caller session)
+        API->>DB: Independent session:<br>INSERT INTO backup_log (filename, kind='full', status='failed',<br>started_at, finished_at=now(), size_bytes=0, sha256='', error=truncated)
+        API->>AUD: Same independent session:<br>INSERT INTO audit_logs (action='create', entity_type='backup',<br>entity_id=failed.id, new_value includes status='failed' and error)
+        API-->>ADM: Error (500 backup_failed / 503 storage_unconfigured)
+        Note over API,DB: Caller transaction rolls back; failed row and audit row remain;<br>performed_by = admin (manual) or null (cron); no prune
     end
 ```
 
@@ -304,4 +303,4 @@ All diagrams above reference the target schema in
 | Offline Sync | `attendance_records` (client persists to IndexedDB `attendance_queue`)        |
 | Excuse       | `excuse_requests` (reviewed_by), `attendance_records` (excused_by)                    |
 | Risk Batch   | `enrollments`, `sessions`, `attendance_records`, `student_risk_scores` (reads `attendance_records.sync_status`) |
-| Backup       | `backup_log`, all tables via `pg_dump`                                               |
+| Backup       | `backup_log`, `audit_logs`, all tables via `pg_dump`                                 |
