@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import gzip
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +18,8 @@ from shared.enums import BackupStatus
 from shared.storage import StorageUnconfiguredException
 
 from features.system import service as system_service
+from features.system.backup_crypto import BackupCryptoError, decrypt_file
+from features.system.constants import WORK_DUMP_NAME, WORK_GZ_NAME
 from features.system.exceptions import (
     BackupFailedException,
     BackupInProgressException,
@@ -439,3 +442,94 @@ async def test_prune_retention_s3_deletes_object(
     ]
     remaining = (await test_db_session.scalars(select(BackupLog))).all()
     assert len(remaining) == 2
+
+
+def _stub_pipeline_stages(monkeypatch: pytest.MonkeyPatch, dump: bytes) -> list[str]:
+    """Replace the subprocess stages with file writes in the work directory."""
+    stages: list[str] = []
+
+    async def _fake_stage(
+        self: SystemService,
+        args: list[str],
+        *,
+        name: str,
+        stdin_path: Path | None = None,
+        stdout_path: Path | None = None,
+    ) -> None:
+        stages.append(name)
+        if name == "pg_dump":
+            Path(stdout_path).write_bytes(dump)
+        elif name == "gzip":
+            Path(stdout_path).write_bytes(gzip.compress(Path(stdin_path).read_bytes()))
+        else:  # pragma: no cover - guards the removed openssl stage
+            raise AssertionError(f"unexpected pipeline stage {name}")
+
+    monkeypatch.setattr(SystemService, "_run_stage", _fake_stage)
+    return stages
+
+
+async def test_run_pipeline_encrypts_in_process_without_openssl(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _local_settings(settings, tmp_path)
+    dump = b"pg_dump custom-format payload" * 50
+    stages = _stub_pipeline_stages(monkeypatch, dump)
+    encrypted = tmp_path / "backup.sql.gz.enc"
+
+    await SystemService(test_db_session, cfg)._run_pipeline(tmp_enc=encrypted)
+
+    assert stages == ["pg_dump", "gzip"]
+    restored = tmp_path / "restored.gz"
+    decrypt_file(
+        source=encrypted,
+        destination=restored,
+        key=cfg.backup_encryption_key,
+    )
+    assert gzip.decompress(restored.read_bytes()) == dump
+    assert not (tmp_path / WORK_DUMP_NAME).exists()
+    assert not (tmp_path / WORK_GZ_NAME).exists()
+
+
+async def test_run_pipeline_maps_crypto_failure_to_backup_failed(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _local_settings(settings, tmp_path)
+    _stub_pipeline_stages(monkeypatch, b"dump")
+
+    def _boom(**kwargs: object) -> None:
+        raise BackupCryptoError("container write failed")
+
+    monkeypatch.setattr(system_service, "encrypt_file", _boom)
+
+    with pytest.raises(BackupFailedException, match="backup encryption failed"):
+        await SystemService(test_db_session, cfg)._run_pipeline(
+            tmp_enc=tmp_path / "backup.sql.gz.enc"
+        )
+
+
+async def test_run_pipeline_maps_encryption_io_error_to_backup_failed(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _local_settings(settings, tmp_path)
+    _stub_pipeline_stages(monkeypatch, b"dump")
+
+    def _boom(**kwargs: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(system_service, "encrypt_file", _boom)
+
+    with pytest.raises(
+        BackupFailedException, match="backup encryption failed: no space left"
+    ):
+        await SystemService(test_db_session, cfg)._run_pipeline(
+            tmp_enc=tmp_path / "backup.sql.gz.enc"
+        )

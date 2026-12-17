@@ -12,7 +12,8 @@
 
 - Access to the backup storage (local volume or S3 bucket)
 - `BACKUP_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY_VERSION` from `.env`
-- `openssl` installed (ships with most systems)
+- The backend virtualenv (or any Python environment with `cryptography`) for
+  the `backup_cli` decrypt step
 - Target Postgres instance running and reachable
 - Maintenance window active (no active sessions expected)
 
@@ -22,36 +23,45 @@
 
    ```bash
    # Local
-   ls -lh ./backups/
+   ls -lh "$BACKUP_LOCAL_DIR"/
 
    # S3 (flat keys: $BACKUP_S3_PREFIX/backup_YYYYmmdd_HHMMSS.sql.gz.enc)
    aws s3 ls s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/
    ```
 
-2. **Download the backup file** (if S3):
+2. **Stage the backup file in `./restore/`:**
 
    ```bash
+   mkdir -p ./restore
+
+   # Local
+   cp "$BACKUP_LOCAL_DIR/backup_<timestamp>.sql.gz.enc" ./restore/
+   cp "$BACKUP_LOCAL_DIR/backup_<timestamp>.sql.gz.enc.sha256" ./restore/
+
+   # S3
    aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/backup_<timestamp>.sql.gz.enc ./restore/
    ```
 
 3. **Decrypt the backup:**
 
    ```bash
-   openssl enc -aes-256-gcm -d -salt -pbkdf2 \
-       -in ./restore/backup_<timestamp>.sql.gz.enc \
-       -out ./restore/backup_<timestamp>.sql.gz \
-       -pass env:BACKUP_ENCRYPTION_KEY
+   PYTHONPATH=backend/src backend/.venv/bin/python -m features.system.backup_cli decrypt \
+       --in ./restore/backup_<timestamp>.sql.gz.enc \
+       --out ./restore/backup_<timestamp>.sql.gz
    ```
 
-   > Known code defect: OpenSSL 3.x rejects `enc -aes-256-gcm`
-   > (`AEAD ciphers not supported`), so a backup produced on that toolchain
-   > never gets this far. See `docs/deployment/backup-strategy.md`.
+   The key is read from `BACKUP_ENCRYPTION_KEY` (or pass `--key`). The
+   container authenticates every chunk: a wrong key, a modified file, or a
+   truncated file exits non-zero and writes no output.
 
 4. **Verify integrity** (local backend only — the sidecar is the blob name
    plus `.sha256`, and S3 stores the digest in `backup_log.sha256` instead):
 
+   The sidecar stores the blob's basename, so run the check from the download
+   directory:
+
    ```bash
-   sha256sum -c ./restore/backup_<timestamp>.sql.gz.enc.sha256
+   (cd ./restore && sha256sum -c backup_<timestamp>.sql.gz.enc.sha256)
    ```
 
 5. **Decompress:**
@@ -343,7 +353,10 @@ retries them — so the states worth inspecting are `pending` and `failed`.
 
 - Current `BACKUP_ENCRYPTION_KEY` and `BACKUP_ENCRYPTION_KEY_VERSION` from `.env`
 - Access to backup storage
-- `openssl` installed (ships with most systems)
+- The backend virtualenv (or any Python environment with `cryptography`) for
+  the `backup_cli` decrypt/encrypt steps
+- `openssl` only if you use it to generate the new key (step 1); it is not
+  part of the backup pipeline
 - Downtime window for re-encrypting old backups (optional)
 
 ### Steps
@@ -374,41 +387,57 @@ retries them — so the states worth inspecting are `pending` and `failed`.
 5. **Re-encrypt old backups** (optional, to retire the old key):
 
    ```bash
-   # For each old backup file
    OLD_KEY="old_key_base64"
    NEW_KEY="new_key_base64"
 
-   # Decrypt with old key
-   openssl enc -aes-256-gcm -d -salt -pbkdf2 \
-       -in ./backups/old_backup.enc \
-       -out /tmp/backup.sql.gz \
-       -pass pass:"$OLD_KEY"
+   # Decrypt with the old key
+   BACKUP_ENCRYPTION_KEY="$OLD_KEY" PYTHONPATH=backend/src backend/.venv/bin/python \
+       -m features.system.backup_cli decrypt \
+       --in ./backups/old_backup.enc \
+       --out /tmp/backup.sql.gz
 
-   # Re-encrypt with new key
-   openssl enc -aes-256-gcm -salt -pbkdf2 \
-       -in /tmp/backup.sql.gz \
-       -out ./backups/old_backup_v2.enc \
-       -pass pass:"$NEW_KEY"
+   # Re-encrypt with the new key
+   BACKUP_ENCRYPTION_KEY="$NEW_KEY" PYTHONPATH=backend/src backend/.venv/bin/python \
+       -m features.system.backup_cli encrypt \
+       --in /tmp/backup.sql.gz \
+       --out ./backups/old_backup_v2.enc
 
-   # Clean up
+   # Clean up the plaintext intermediate
    rm /tmp/backup.sql.gz
    ```
 
-6. **Update backup_log** if re-encrypting (optional):
+   The decrypt step authenticates every chunk before replacing the
+   destination, so a mismatched key stops the rotation instead of producing an
+   unusable copy.
+
+6. **Update `backup_log` if re-encrypting** (optional). Re-encryption changes
+   the bytes, so the stored digest and size must be refreshed too:
+
+   ```bash
+   sha256sum ./backups/old_backup_v2.enc
+   stat -c %s ./backups/old_backup_v2.enc
+   ```
 
    ```sql
    UPDATE backup_log
    SET encryption_key_version = <new_version>,
-       filename = REPLACE(filename, '.enc', '_v2.enc')
+       filename = REPLACE(filename, '.enc', '_v2.enc'),
+       sha256 = '<new_sha256>',
+       size_bytes = <new_size_bytes>
    WHERE encryption_key_version = <old_version>;
    ```
+
+   Regenerate (or delete) the local `.sha256` sidecar for the re-encrypted
+   file; the old sidecar still describes the old blob. Run the `UPDATE` only
+   after **every** blob at `<old_version>` has been re-encrypted — it rewrites
+   all of them in one statement.
 
 7. **Test restore** with the new key on a staging database.
 
 ### Verification
 
 - [ ] New backup created successfully with new key version
-- [ ] New backup can be decrypted with the new key (test: `openssl enc -aes-256-gcm -d -salt -pbkdf2 -in <file>.enc -out /dev/null -pass pass:"$NEW_KEY"`)
+- [ ] New backup decrypts with the new key (`backup_cli decrypt --in <file>.enc --out /tmp/restore-check.sql.gz` succeeds; delete the output afterwards)
 - [ ] Old backups (if not re-encrypted) still decrypt with the old key
 - [ ] `backup_log` reflects correct `encryption_key_version` for new entries
 - [ ] Restore test on staging succeeds

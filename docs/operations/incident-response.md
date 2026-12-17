@@ -278,23 +278,23 @@ LATEST="./restore/$(basename "$LATEST_KEY")"
 #### Step 3: Verify Integrity
 
 ```bash
-# Local backend: the sidecar is the blob name plus .sha256.
-# S3 stores no sidecar — compare with backup_log.sha256 instead.
-sha256sum -c "${LATEST}.sha256"
+# Local backend: the sidecar is the blob name plus .sha256 and records only the
+# basename, so verify from the backup's directory.
+(cd "$(dirname "$LATEST")" && sha256sum -c "$(basename "$LATEST").sha256")
 # Expected: backup_*.sql.gz.enc: OK
+# S3 stores no sidecar — compare `sha256sum "$LATEST"` with backup_log.sha256.
 ```
 
-> Known code defect: OpenSSL 3.x rejects `enc -aes-256-gcm`, so a backup
-> produced on that toolchain fails before reaching this step — see
+> The backup container is authenticated with AES-256-GCM, so a modified or
+> truncated file fails here as well. A wrong key fails at the decrypt step. See
 > `docs/deployment/backup-strategy.md`.
 
 #### Step 4: Decrypt
 
 ```bash
-openssl enc -aes-256-gcm -d -salt -pbkdf2 \
-    -in "$LATEST" \
-    -out /tmp/drill_backup.sql.gz \
-    -pass env:BACKUP_ENCRYPTION_KEY
+PYTHONPATH=backend/src backend/.venv/bin/python -m features.system.backup_cli decrypt \
+    --in "$LATEST" \
+    --out /tmp/drill_backup.sql.gz
 
 echo "Decrypted successfully"
 ```

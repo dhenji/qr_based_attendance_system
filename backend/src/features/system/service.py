@@ -5,7 +5,7 @@ unless the operator opts out of the ephemeral ``otp_codes`` table):
 
 1. ``pg_dump -Fc`` streams the database in custom format.
 2. ``gzip`` compresses the stream (level from settings).
-3. ``openssl enc -aes-256-gcm`` encrypts it with the configured key.
+3. ``features.system.backup_crypto`` encrypts it in-process with AES-256-GCM.
 4. The encrypted blob plus a SHA-256 sidecar are written to the configured
    backend (local directory, or S3-compatible storage sharing the
    attachments bucket layout).
@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-import os
 import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -67,6 +66,7 @@ from features.professor.model import Professor
 from features.student.model import Student
 from features.sync.model import SyncQueue
 from features.system.audit_labels import AuditLabelResolver, AuditRowView
+from features.system.backup_crypto import BackupCryptoError, encrypt_file
 from features.system.constants import (
     ERROR_MAX_CHARS,
     EXPORT_FILENAME_PREFIX,
@@ -1050,7 +1050,6 @@ class SystemService:
         name: str,
         stdin_path: Path | None = None,
         stdout_path: Path | None = None,
-        env: dict[str, str] | None = None,
     ) -> None:
         """Run one pipeline stage with file-backed stdio and raise on failure."""
         stdin_handle = open(stdin_path, "rb") if stdin_path is not None else None
@@ -1061,7 +1060,6 @@ class SystemService:
                 stdin=stdin_handle,
                 stdout=stdout_handle,
                 stderr=asyncio.subprocess.PIPE,
-                env=env,
             )
             _, err = await proc.communicate()
         finally:
@@ -1074,10 +1072,14 @@ class SystemService:
             raise BackupFailedException(f"{name} exited {proc.returncode}: {detail}")
 
     async def _run_pipeline(self, *, tmp_enc: Path) -> None:
-        """Stream ``pg_dump | gzip | openssl enc`` into ``tmp_enc`` via work files.
+        """Dump, compress, then encrypt into ``tmp_enc`` via work files.
 
-        Stages communicate through files in the same temp directory rather than
-        pipes, so a large database is never buffered in memory.
+        ``pg_dump`` and ``gzip`` run as separate subprocesses over files in the
+        same temp directory rather than pipes, so a large database is never
+        buffered in memory. Encryption is an in-process AES-256-GCM pass over
+        the gzip stream (``backup_crypto``) because ``openssl enc`` does not
+        implement AEAD modes; it runs on a worker thread so the event loop is
+        not blocked.
         """
         settings = self._settings
         if not settings.backup_encryption_key:
@@ -1089,10 +1091,6 @@ class SystemService:
         workdir = tmp_enc.parent
         dump_path = workdir / WORK_DUMP_NAME
         gz_path = workdir / WORK_GZ_NAME
-        enc_env = {
-            **os.environ,
-            "BACKUP_ENCRYPTION_KEY": settings.backup_encryption_key,
-        }
         try:
             await self._run_stage(
                 build_pg_dump_args(settings=settings),
@@ -1105,23 +1103,15 @@ class SystemService:
                 stdin_path=dump_path,
                 stdout_path=gz_path,
             )
-            await self._run_stage(
-                [
-                    "openssl",
-                    "enc",
-                    "-aes-256-gcm",
-                    "-salt",
-                    "-pbkdf2",
-                    "-in",
-                    str(gz_path),
-                    "-out",
-                    str(tmp_enc),
-                    "-pass",
-                    "env:BACKUP_ENCRYPTION_KEY",
-                ],
-                name="openssl",
-                env=enc_env,
-            )
+            try:
+                await asyncio.to_thread(
+                    encrypt_file,
+                    source=gz_path,
+                    destination=tmp_enc,
+                    key=settings.backup_encryption_key,
+                )
+            except (BackupCryptoError, OSError) as exc:
+                raise BackupFailedException(f"backup encryption failed: {exc}") from exc
         except FileNotFoundError as exc:
             raise BackupFailedException(f"Backup tool missing: {exc.filename}") from exc
         finally:

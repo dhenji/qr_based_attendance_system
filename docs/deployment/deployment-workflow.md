@@ -101,9 +101,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# pg_dump backs up the database; openssl encrypts the dump (backup pipeline).
+# pg_dump backs up the database. Backup encryption is in-process
+# (cryptography), so the image does not need openssl.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        postgresql-client openssl \
+        postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

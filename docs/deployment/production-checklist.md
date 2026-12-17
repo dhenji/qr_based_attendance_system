@@ -38,7 +38,7 @@
 | `HMAC_SECRET_KEY`                | Yes      | `openssl rand -base64 32`  | For session-code derivation                                   |
 | `CORS_ORIGINS`                   | Yes      | Vercel frontend URL        | `https://attendance-system.vercel.app`                                 |
 | `TRUSTED_PROXY_CIDRS`          | If behind proxy | LB/ingress CIDRs, comma-separated | Empty = trust nothing (dev default). Behind an ingress with this empty, every IP-keyed rate limit is shared deployment-wide — see §3 |
-| `BACKUP_ENCRYPTION_KEY`          | Yes      | `openssl rand -base64 32`  | AES-256-GCM key                                               |
+| `BACKUP_ENCRYPTION_KEY`          | Yes      | `openssl rand -base64 32`  | Passphrase for the AES-256-GCM backup container               |
 | `BACKUP_ENCRYPTION_KEY_VERSION`  | Yes      | `1`                        | Increment on key rotation                                     |
 | `BACKUP_STORAGE_TYPE`            | Yes      | `local` or `s3`            | `local` for dev, `s3` for prod                                |
 | `BACKUP_LOCAL_DIR`               | If local | `./backups`                | Ignored if storage_type=s3                                    |
@@ -377,12 +377,12 @@ psql "$PGURL" -c \
 | Retention pruning       | Runs after backup (30 daily, 12 monthly)                |
 | Encryption key rotation | Documented procedure in runbook 6                       |
 | `pg_dump` present       | The image needs `postgresql-client`, or the nightly backup fails with `backup_failed` |
+| Decrypt helper          | `features.system.backup_cli` ships under `src/`; run it with `PYTHONPATH=src` and `BACKUP_ENCRYPTION_KEY` |
+| Encryption dependency   | `cryptography` installs from `requirements.txt`; the pipeline does not need an `openssl` binary |
 
 > **Note:** the sample production `Dockerfile` in `deployment-workflow.md`
-> installs `postgresql-client` and `openssl`, so the nightly backup has its
-> tools. The pipeline itself still fails on OpenSSL 3.x because the code asks
-> `openssl enc` for an AEAD cipher — see the known-defect note in
-> [backup-strategy.md](backup-strategy.md).
+> installs `postgresql-client`, so the backup pipeline has `pg_dump`. Encryption
+> is in-process (`cryptography`), so the image does not need `openssl`.
 
 ### Verification
 

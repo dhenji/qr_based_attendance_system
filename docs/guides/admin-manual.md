@@ -324,7 +324,7 @@ Access via **System Settings** → **Academic Structure Updates** → **[Edit Pr
 **Backup Scope** ([D39](../project/decision-log.md)):
 
 - **Full dump**: `pg_dump -Fc` of **EVERY table** — nothing excluded by default
-- **Encryption**: AES-256-GCM with key from `BACKUP_ENCRYPTION_KEY` (key version tracked). **Known code defect:** the pipeline invokes `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects (`AEAD ciphers not supported`), so backups fail on that toolchain — see `docs/deployment/backup-strategy.md`
+- **Encryption**: AES-256-GCM in-process, with a per-file PBKDF2 salt and independently authenticated chunks (key from `BACKUP_ENCRYPTION_KEY`, key version tracked)
 - **Compression**: gzip
 - **Storage**: Local (`BACKUP_LOCAL_DIR`) or S3-compatible (`BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`) via `BACKUP_STORAGE_TYPE`
 - **Retention**: Last 30 daily + 12 monthly (pruned automatically)
@@ -346,14 +346,21 @@ Separate from backups — exports aggregated reporting data (CSV/PDF) without to
 **Preconditions**:
 
 - Staging environment available
-- Backup file downloaded and decrypted
+- Backup file downloaded (`backup_<TIMESTAMP>.sql.gz.enc`)
 - `BACKUP_ENCRYPTION_KEY` (matching `encryption_key_version` in `backup_log`)
 
 **Steps**:
 
-1. Decrypt: `openssl enc -d -aes-256-gcm -salt -pbkdf2 -in backup_<TIMESTAMP>.sql.gz.enc -out backup_<TIMESTAMP>.sql.gz -pass env:BACKUP_ENCRYPTION_KEY`
-2. Decompress: `gunzip backup_<TIMESTAMP>.sql.gz`
-3. Restore: `pg_restore --verbose --clean --no-acl --no-owner -d <target_db> backup_<TIMESTAMP>.sql`
+1. Decrypt (authenticates the container; a wrong key exits non-zero):
+
+   ```bash
+   PYTHONPATH=backend/src backend/.venv/bin/python -m features.system.backup_cli decrypt \
+       --in backup_<TIMESTAMP>.sql.gz.enc \
+       --out /tmp/backup_<TIMESTAMP>.sql.gz
+   ```
+
+2. Decompress: `gunzip /tmp/backup_<TIMESTAMP>.sql.gz`
+3. Restore: `pg_restore --verbose --clean --no-acl --no-owner -d <target_db> /tmp/backup_<TIMESTAMP>.sql`
 4. Verify: Run integrity checks (row counts, foreign keys, `backup_log` entry)
 5. Promote to production after verification
 

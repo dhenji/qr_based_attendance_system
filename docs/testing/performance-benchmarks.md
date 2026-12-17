@@ -166,7 +166,7 @@ Session weeks are set per term (D86); the seeds configure `1st_sem` at 16 weeks.
 ### Measurement Method
 
 1. Generate test data at each volume using `test_seed_data.py --scale {small|medium|large|xl}`.
-2. Run backup pipeline: `pg_dump -Fc | gzip | openssl enc -aes-256-gcm`; measure each stage with `time` and `pv`.
+2. Run the backup pipeline with `bench_timings.py --backup` (`pg_dump -Fc` → `gzip` → in-process AES-256-GCM); measure each stage with `time` and `pv`.
 3. Verify restored data matches source: `pg_dump | pg_restore | pg_dump` round-trip comparison.
 4. Monitor disk I/O with `iostat` during backup.
 5. Verify `backup_log` entry has correct sha256, size_bytes, duration.
@@ -311,7 +311,7 @@ Seed: `--scale small --load-fixtures 150` on Postgres 16
 | Spurious duplicate rejections     | 0      | 0 (`duplicate: 0`, exit code 0)     | PASS   |
 | Auth login (p95)                  | <1s    | 540ms                               | PASS   |
 | Risk batch (10,058 processed)     | <5min  | 4.2s (`workers=1` and `workers=4`)  | PASS   |
-| Backup (large, 500MB)             | <90s   | — (environment-blocked, see below)  | BLOCKED |
+| Backup (large, 500MB)             | <90s   | — (blocked at the time, see below)  | BLOCKED |
 
 Notes:
 
@@ -321,12 +321,44 @@ Notes:
 - The batch leg is DB-bound at this volume: `RISK_BATCH_WORKERS=1` and `=4`
   both report ~4.2s. Parallel scoring is order-preserving and covered by
   `test_risk_batch_workers_match_serial_output`.
-- Backup leg is blocked on the host, not the code: the pipeline shells
-  `openssl enc -aes-256-gcm`, which needs OpenSSL 3.x
-  (`enc: AEAD ciphers not supported` on the bench host). Re-run
-  `bench_timings.py --backup` with `BACKUP_ENCRYPTION_KEY` set once the
-  host provides it; seeded data is tens of MB, so record actual size/time
-  against the 500MB/<90s target as PARTIAL if short on volume.
+- At the time of this run the backup leg was blocked by the #520 defect: the
+  pipeline shelled `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects
+  (`enc: AEAD ciphers not supported`). ADR-099 replaced that stage with the
+  in-process container; the measured result is in the **Backup Leg —
+  2026-12-16** section below.
 - Backend suite at the time of this run: 642 passed on SQLite, 633 passed on
   Postgres (`TEST_DATABASE_URL`), same cases. The suite has since grown —
   re-check the current count with `pytest src/tests -q --collect-only`.
+
+### Backup Leg — 2026-12-16
+
+Run after the #520 fix (ADR-099), against the same seed volume as the batch
+leg: `--scale large` (10,000 students, 7 courses, 36 sessions, 120,000
+attendance records) on Postgres 16.15, host `pg_dump` 17.12, Python 3.12.13.
+
+```bash
+cd backend
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@localhost:55432/attendance_sys \
+BACKUP_ENCRYPTION_KEY=… BACKUP_LOCAL_DIR=/tmp/opencode/backup-large \
+    .venv/bin/python bench_timings.py --backup
+```
+
+| Metric                          | Target | Actual                          | Status |
+| ------------------------------- | ------ | ------------------------------- | ------ |
+| Backup end-to-end (large seed)  | <90s   | 0.8s                            | PASS¹  |
+| Encrypted blob size             | <150 MB | 151 KB                         | PASS¹  |
+| SHA-256 sidecar verification    | <5s    | passes                          | PASS   |
+| CLI decrypt + `gzip -t`         | —      | passes                          | PASS   |
+| Restore (`pg_restore`, PG17)    | <90s   | completes; counts match source  | PASS   |
+
+¹ The synthetic seed compresses to 151 KB, far below the 500 MB sizing target,
+so this run proves the pipeline, the container, and the restore path rather
+than the <90 s budget at full volume. The encryption pass streams 1 MiB chunks
+and the service runs it on a worker thread, so the time scales with I/O and CPU
+rather than memory; re-run at production volume to re-baseline.
+
+Round-trip check: the local sidecar verified, `backup_cli decrypt` authenticated
+the whole container, `gzip -t` passed, `pg_restore` into a fresh Postgres 17
+database completed, and `students` / `sessions` / `attendance_records` matched
+the source (10,000 / 36 / 120,000). A wrong key exited non-zero and wrote no
+output file.

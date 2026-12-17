@@ -158,14 +158,17 @@ async def time_backup() -> dict:
         started = time.perf_counter()
         row = await service.run_backup(kind="full")
         wall_s = time.perf_counter() - started
+        # Read the row before commit: the session expires attributes on commit
+        # and this context closes immediately after, so a later read raises
+        # DetachedInstanceError.
+        result = {
+            "backup_id": row.id,
+            "size_bytes": row.size_bytes,
+            "storage": row.storage_backend,
+            "status": row.status,
+            "wall_s": round(wall_s, 1),
+        }
         await session.commit()
-    result = {
-        "backup_id": row.id,
-        "size_bytes": row.size_bytes,
-        "storage": row.storage_backend,
-        "status": row.status,
-        "wall_s": round(wall_s, 1),
-    }
     print(result)
     return result
 
