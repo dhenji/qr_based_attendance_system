@@ -15,6 +15,8 @@ export const SCAN_ERROR_MESSAGES: Record<string, string> = {
 	liveness_failed: 'Liveness check failed. Try again in good lighting.',
 	face_mismatch: 'Face did not match the enrolled record. Try again.',
 	face_not_enrolled: 'Face enrollment is required before you can proceed. Contact your administrator to complete your face enrollment.',
+	face_embedding_unavailable:
+		'Face verification is temporarily unavailable. Your enrollment is safe; try again later or contact your administrator.',
 	not_enrolled: 'You are not enrolled in this course offering.',
 	student_number_mismatch: 'That ID number does not match your account.',
 	student_not_found: 'No student record found for your account. Contact an administrator.',
