@@ -113,12 +113,14 @@
 
 > **Current build:** the endpoint validates content, size, and image format via
 > `shared/face_quality.py` (six quality gates), generates a real 512-d
-> `FACEEMB1` embedding (MobileFaceNet ONNX, landmark fallback), and stores it.
-> Encryption at rest is not implemented.
+> `FACEEMB1` embedding (MobileFaceNet ONNX, landmark fallback), and stores it
+> AES-256-GCM encrypted in a `FACEENC1` envelope (ADR-101). Missing/wrong keys
+> and unreadable envelopes return 503 `face_embedding_unavailable` without
+> overwriting the stored row.
 
 | #      | Decision IDs | Case                                    | Preconditions                       | Steps                                                                       | Expected Result                                                                                                                 |
 | ------ | ------------ | --------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| A-FE-1 | D28, D43     | Enroll student face — 3 photos          | Student exists, no prior enrollment | POST /admin/face-enrollment/{student_id} with 3 images (front, left, right) | `face_embedding` BYTEA populated with a real 512-d embedding; `face_enrolled_at` set; `face_embedding_version` incremented |
+| A-FE-1 | D28, D43     | Enroll student face — 3 photos          | Student exists, no prior enrollment | POST /admin/face-enrollment/{student_id} with 3 images (front, left, right) | `face_embedding` BYTEA populated with a real 512-d `FACEEMB1` embedding wrapped in a `FACEENC1` envelope; `face_enrolled_at` set; `face_embedding_version` incremented |
 | A-FE-2 | D28          | Reject non-image upload                 | Same setup                          | Upload a text file in one slot                                              | 400 `invalid_image`; no enrollment written                                                                                      |
 | A-FE-3 | D28          | Reject oversized image                  | Same setup                          | Upload a file above `ATTACHMENTS_MAX_BYTES`                                 | 400 `invalid_image`; no enrollment written                                                                                      |
 | A-FE-4 | D28          | Re-enrollment supersedes old enrollment | Student already enrolled (v=1)      | Upload new 3 photos                                                         | `face_embedding_version` bumps to 2; old embedding overwritten                                                               |
@@ -410,7 +412,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1215 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1268 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |
@@ -434,7 +436,7 @@ migration, never the model**.
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
 | Backup pipeline | needs a live Postgres with `pg_dump`; encryption is in-process (`cryptography`) | `performance-benchmarks.md` §7 |
-| Frontend E2E tests | no Playwright suite yet; Vitest covers 364 unit/component cases in 46 files (thresholds 20/16/15/23) | manual |
+| Frontend E2E tests | no Playwright suite yet; Vitest covers 365 unit/component cases in 46 files (thresholds 20/16/15/23) | manual |
 
 CI **reports**; it only blocks a merge once all four jobs are added as required
 status checks in branch protection, which is repository settings rather than a

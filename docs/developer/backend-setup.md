@@ -87,7 +87,7 @@ cd backend
 python -m pytest src/tests/ -v
 ```
 
-The suite holds **1215 cases across 97 files** (366 sync + 792 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required, and it sets `DEBUG`/`JWT_SECRET`/`INSTITUTION_TIMEZONE` before `core.config` is imported, so pytest needs no env prefix. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
+The suite holds **1268 cases across 101 files** (390 sync + 809 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required, and it sets `DEBUG`/`JWT_SECRET`/`FACE_EMBEDDING_ENCRYPTION_KEY`/`INSTITUTION_TIMEZONE` before `core.config` is imported, so pytest needs no env prefix. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
 
 Set `TEST_DATABASE_URL` to run the same suite against a real Postgres instead. Create a dedicated test database first — the Compose Postgres only creates `attendance_sys`, and the suite runs `create_all`/`drop_all` per test, so never point `TEST_DATABASE_URL` at `attendance_sys` itself:
 
@@ -249,6 +249,8 @@ Copy `backend/.env.example` to `backend/.env` and fill in:
 | `CORS_ORIGINS`                | No                     | `http://localhost:5173`                                                | Comma-separated origins   |
 | `HMAC_SECRET_KEY`             | Yes                    | —                                                                      | For session code signing  |
 | `JWT_SECRET`                  | Yes (when DEBUG=false) | —                                                                      | `openssl rand -base64 32` |
+| `FACE_EMBEDDING_ENCRYPTION_KEY` | Yes (when DEBUG=false) | — (empty in `.env.example` for debug)                                | Base64 32-byte key for face embeddings at rest; `openssl rand -base64 32`; separate from `BACKUP_ENCRYPTION_KEY`. Debug may boot empty, but biometric endpoints fail closed |
+| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | No           | `1`                                                                    | Active envelope key version (positive 32-bit integer); one key version at a time (rotation is out of scope for v1; mismatched envelopes fail closed) |
 | `JWT_ALGORITHM`               | No                     | `HS256`                                                                |                           |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | No                     | `15`                                                                   |                           |
 | `REFRESH_TOKEN_EXPIRE_DAYS`   | No                     | `7`                                                                    |                           |

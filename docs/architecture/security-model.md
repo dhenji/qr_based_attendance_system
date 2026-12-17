@@ -22,7 +22,7 @@
 | T6  | **Token theft** — JWT stolen                               | High     | Short-lived JWTs (15 min access, 7 day refresh). MFA available via TOTP, revocable by the user. Argon2id for password hashing. Account lockout after failed attempts. Revocation is coarse: a per-account `token_version` bump (logout, password change/reset, MFA disable) invalidates every outstanding token — see *Password & Account Security*. | D32                                      |
 | T7  | **Session code brute-force**                               | Medium   | HMAC-derived 8-char codes from a server-only secret. 62^8 ≈ 2.18 × 10^14 possibilities. The verify endpoint is rate-limited at 10 attempts/min per IP (`VERIFY_CODE_RATE_LIMIT_*`, `student/router.py`). Codes expire with the session. | D18 |
 | T8  | **Offline scan manipulation** — modify `scanned_at`        | Medium   | Server compares `scanned_at` against `session.expires_at`. Expired → `rejected` with reason `session_expired`. Client timestamp is untrusted input.                                                                                 | D16                                      |
-| T9  | **Embedding theft from device**                            | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server stores plaintext JSON today — AES-256-GCM is the D28 design, not implemented.                                                                                                                                       | D28                                      |
+| T9  | **Embedding theft from device or database**                | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server rows are AES-256-GCM encrypted (`FACEENC1` envelope, fresh nonce per write, key version, student-id AAD) with `FACE_EMBEDDING_ENCRYPTION_KEY`; missing/wrong keys and tampered ciphertext fail closed with 503. Legacy plaintext rows are readable only during rollout and converted by the backfill CLI. | D28, ADR-101                             |
 | T10 | **Excuse abuse** — student fabricates excuse               | Low      | Excuse requests require professor approval. Prof-initiated excuses have audit trail (`excused_by`, `excused_at`). Evidence attachments stored immutably in S3-compatible storage.                                                   | D20, D21, D24                            |
 | T11 | **Man-in-the-middle**                                      | Medium   | HTTPS everywhere (production). CORS restricts frontend origin. Session QR payloads are **unsigned JSON** — the HMAC derives the *code*, not the payload, so a payload is tamperable by anyone who can read it (D18).                                                                                                                | D18                                      |
 | T12 | **DB dump exfiltration**                                   | High     | Backups encrypted AES-256-GCM **in-process** (`cryptography`): one random PBKDF2-HMAC-SHA256 salt per file, 1 MiB independently authenticated chunks, index-bound nonces/AAD — wrong keys, tampering, truncation and reordering fail closed. Key from env (`BACKUP_ENCRYPTION_KEY`); rotation tracked via `encryption_key_version`. | D39                                      |
@@ -212,17 +212,35 @@ The demo compose stack serves a production build (`vite preview`) rather than
 
 ## Biometric Security
 
-### Face Embedding Encryption (D28)
+### Face Embedding Encryption (D28/T9, ADR-101)
 
-> **Status: implemented (2026-10-31).** Enrollment generates a real 512-d
+> **Status: implemented (2026-12-17).** Enrollment generates a real 512-d
 > embedding from the admin-uploaded photos using MobileFaceNet ONNX (`w600k_mbf`)
-> when the model is available (stored as a `FACEEMB1` binary blob via
+> when the model is available (serialized as a `FACEEMB1` binary blob via
 > `shared/face_embeddings.serialize_embedding`); otherwise it falls back to a
-> landmark-based vector. AES-256-GCM encryption at rest is still **not
-> implemented** — the BYTEA column holds the plaintext blob. The audit-trail
-> exclusion in `_face_snapshot` is implemented and holds regardless.
+> landmark-based vector. Every new write wraps that plaintext in an
+> AES-256-GCM `FACEENC1` envelope (`shared/face_embedding_crypto.py`): 1-byte
+> envelope version, 4-byte key version, 12-byte random nonce per write, and
+> 16-byte GCM tag; the envelope header plus the student row id is associated
+> data, so a ciphertext moved to another student's row fails authentication.
 >
-> Scan verification now generates the live embedding server-side from the
+> **Key and failure handling:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a
+> base64-encoded 32-byte key, separate from `BACKUP_ENCRYPTION_KEY`, and is
+> required when `DEBUG=false` (boot fails fast otherwise). Missing/wrong keys,
+> tampered/truncated ciphertext, unsupported envelope/key versions, and unknown
+> stored formats are logged as operational errors and returned as 503
+> `face_embedding_unavailable`; the stored bytes are never overwritten and the
+> student is never told to re-enroll. Scan decryption runs before the durable
+> attempt counter, so such an outage does not consume an attempt.
+>
+> **Legacy compatibility:** pre-encryption `FACEEMB1` rows remain readable only
+> when a usable key is configured. The idempotent batched backfill CLI
+> (`features.face_enrollment.backfill_cli`) encrypts them, validates already-
+> encrypted rows, preserves `face_embedding_version`, and verifies zero
+> plaintext rows remain. The audit-trail exclusion in `_face_snapshot` holds
+> regardless.
+>
+> Scan verification generates the live embedding server-side from the
 > submitted image and computes `cosine_similarity(stored_embedding,
 > live_embedding)` (`attendance/service.py::submit_scan`), applying
 > `FACE_MATCH_THRESHOLD` (0.70) / `FACE_REVIEW_BAND_LOW` (0.65). Provenance
@@ -230,11 +248,12 @@ The demo compose stack serves a production build (`vite preview`) rather than
 ```
 Server:
   3 photos → MobileFaceNet ONNX (512-d) → serialized FACEEMB1 blob
-  → Store BYTEA in students.face_embedding (encryption at rest not implemented)
+  → AES-256-GCM envelope (FACEENC1, fresh nonce, key version, student-id AAD)
+  → Store BYTEA in students.face_embedding
 ```
 ```
 Client:
-  Pull plaintext blob on login (version-gated)
+  Pull server-decrypted FACEEMB1 blob on login (version-gated, over TLS)
   → Encrypt with a device-generated WebCrypto key
   → Cache ciphertext in IndexedDB
   → Not used for face comparison
@@ -307,8 +326,8 @@ cryptographically bound. Two specifics worth stating plainly:
 Face enrollment now validates uploads through `shared/face_quality.py` and raises
 `invalid_image`, `no_face_detected`, `multiple_faces`, and `quality_too_low` as
 documented. The stored vector is a real 512-d embedding generated server-side
-(MobileFaceNet ONNX, landmark fallback); encryption at rest remains
-unimplemented.
+(MobileFaceNet ONNX, landmark fallback) and encrypted at rest with AES-256-GCM
+(ADR-101).
 
 **What this does and does not protect.** The server-enforced parts of the scan —
 session code, authenticated identity + student-ID confirmation, GPS geofence —
@@ -480,7 +499,7 @@ These are **explicitly out of scope** for this system:
 | D25      | Never security-disabled sessions                    |
 | D26      | Liveness mandatory even for remote classes          |
 | D27      | Scan flow (amended by ADR-083 — typed ID confirmation, no student-ID QR) |
-| D28      | Face embedding encryption at rest                   |
+| D28      | Face embedding encryption at rest (ADR-101)         |
 | D29      | Embedding pull-on-login (version-gated)             |
 | D30      | Offline verification decision — embedding comparison runs on sync (server-side) |
 | D31      | Liveness protocol (fixed sequence, EAR + PnP)       |

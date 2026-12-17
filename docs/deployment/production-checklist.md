@@ -50,6 +50,8 @@
 | `FACE_MATCH_THRESHOLD`           | Yes      | `0.7`                      | Cosine-similarity pass threshold for server-side face matching (review band 0.65–0.70) |
 | `FACE_REVIEW_BAND_LOW`           | Yes      | `0.65`                     | Lower bound of the manual-review band                         |
 | `FACE_EMBEDDING_VERSION`         | Yes      | `1`                        | Embedding format version                                      |
+| `FACE_EMBEDDING_ENCRYPTION_KEY`  | Yes      | `openssl rand -base64 32`  | Base64-encoded 32-byte AES-256-GCM key for face embeddings at rest; **separate from `BACKUP_ENCRYPTION_KEY`**; required when `DEBUG=false` (malformed values fail boot). Debug may boot empty but biometric endpoints fail closed |
+| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | Yes | `1`                    | Active envelope key version; one key version at a time (rotation out of scope for v1) |
 | `DEFAULT_PRESENT_WINDOW_MINUTES` | Yes      | `5`                        | Course default                                                |
 | `DEFAULT_LATE_WINDOW_MINUTES`    | Yes      | `10`                       | Course default                                                |
 | `INSTITUTION_TIMEZONE`           | Yes      | `UTC`                      | zoneinfo name for class times, session scheduling, Today's Schedule, and the student timetable. An unknown one logs a warning and falls back to UTC |
@@ -250,7 +252,8 @@ logins/min and 15 OTP failures/5 min **deployment-wide**. The per-email caps
 | Item                   | Check                                                        |
 | ---------------------- | ------------------------------------------------------------ |
 | `FACE_MATCH_THRESHOLD` | Set to `0.7` (default); pass threshold for server-side cosine similarity (review band 0.65–0.70) |
-| Embedding encryption   | **Not implemented** — `face_embedding` stores a plaintext real 512-d embedding; do not claim encryption at rest |
+| Embedding encryption   | **Implemented** — new writes store an AES-256-GCM `FACEENC1` envelope (`FACE_EMBEDDING_ENCRYPTION_KEY`, base64 32 bytes, distinct from the backup key). Verify the key is present via `fly secrets list`; after deploying encryption-aware code, from `backend/` run `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` to encrypt any legacy plaintext rows, then re-run with `--verify-only` and confirm `plaintext_remaining=0` |
+| Decryption failures    | Missing/wrong key, tampered/transplanted ciphertext, or unsupported envelope returns 503 `face_embedding_unavailable`, is logged, and does not consume a scan attempt or overwrite the stored bytes |
 | Version gating         | Student device downloads embedding only when version changes |
 
 ### Verification

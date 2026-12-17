@@ -207,10 +207,12 @@ Backend emits AppException dict, FastAPI 422 list, plain-string 401/403;
 
 `backend/src/features/face_enrollment/service.py`:
 
-- `enroll_face` validates 3 photos via `assess_image_bytes`, generates
-  `FACEEMB1` embedding via `generate_embedding_from_images`, bumps version,
-  records audit.
-- `revoke_face_enrollment` clears blob, nulls enrolled_at, bumps version.
+- `enroll_face` validates 3 photos via `assess_image_bytes`, generates a
+  `FACEEMB1` embedding via `generate_embedding_from_images`, encrypts it to a
+  `FACEENC1` AES-256-GCM envelope, bumps version, invalidates the embedding
+  cache, records audit.
+- `revoke_face_enrollment` clears blob, nulls enrolled_at, bumps version,
+  invalidates the embedding cache.
 - Content type is not trusted; decoding verifies format.
 
 ## Review resolution
@@ -466,7 +468,10 @@ scan page (Svelte)
 
 - Live embedding is generated from `live_face_image` using MobileFaceNet, or
   decoded from `live_face_embedding`.
-- Reference embedding is deserialized from `students.face_embedding`.
+- Reference embedding is decrypted from `students.face_embedding` (legacy
+  plaintext `FACEEMB1` rows are accepted during rollout) and then deserialized.
+  Missing/wrong keys or corrupt envelopes fail closed with 503
+  `face_embedding_unavailable` before an attempt is consumed.
 - `face_match_score = cosine_similarity(reference_embedding, live_embedding)`,
   stored as `Decimal(5,4)`.
 - Thresholds:

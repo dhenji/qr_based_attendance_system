@@ -23,6 +23,10 @@ Key properties:
   5 (diminishing returns).
 - **Pull-on-login distribution** (D29): devices fetch the latest embedding on login
   by comparing a version integer; no push/WebSocket infrastructure required.
+- **Encrypted at rest** (D28/T9, ADR-101): `students.face_embedding` stores an
+  AES-256-GCM `FACEENC1` envelope, not plaintext `FACEEMB1`. A server-side key
+  (`FACE_EMBEDDING_ENCRYPTION_KEY`) is required when `DEBUG=false`; failures
+  fail closed.
 - **Offline-capable** (D30): the queue stores liveness evidence; the live
   embedding is generated server-side from the submitted image, so only evidence
   and the image sync to the server.
@@ -52,18 +56,21 @@ Admin picks student → Student Management → Enroll face modal
         │
         ▼
 Server generates a 512-d embedding (MobileFaceNet, landmark fallback
-otherwise), averages front/left/right, and stores a FACEEMB1 blob
+otherwise), averages front/left/right, and serializes a FACEEMB1 blob
 (shared/face_embeddings.serialize_embedding).
         │
         ▼
-Stores ONE JSON blob in students.face_embedding BYTEA (plaintext today)
+Encrypts with AES-256-GCM (FACEENC1 envelope, student-id AAD)
+        │
+        ▼
+Stores ONE encrypted envelope in students.face_embedding BYTEA
         │
         ├─ Bumps face_embedding_version
         ├─ Sets face_enrolled_at = NOW()
         ├─ Overwrites any previous enrollment (supersedes old vectors)
         │
         ▼
-Enrollment is recorded; scans match the live embedding against this blob
+Enrollment is recorded; scans decrypt and match the live embedding against this blob
 ```
 
 ### 2.1 Quality Gates — Implemented
@@ -107,29 +114,66 @@ frames, so landmark coordinates and captured images stay unmirrored.
 
 ### 2.2 Storage Format
 
-The shipped blob is a real `FACEEMB1` binary embedding
-(`shared/face_embeddings.serialize_embedding`), generated server-side during
-enrollment (MobileFaceNet ONNX, landmark fallback). It is **plaintext today**;
-AES-256-GCM encryption at rest remains unimplemented (D28/T9).
+The stored blob is an AES-256-GCM `FACEENC1` envelope wrapping the real 512-d
+`FACEEMB1` binary embedding (`shared/face_embeddings.serialize_embedding`),
+generated server-side during enrollment (MobileFaceNet ONNX, landmark
+fallback). `shared/face_embedding_crypto.py` is the single crypto
+implementation (D28/T9, ADR-101):
 
-- **`students.face_embedding`** (BYTEA NULL): serialized 512-d embedding
-  (`FACEEMB1`), generated from the front/left/right photos.
+- **Envelope:** magic `FACEENC1` · 1-byte envelope version (`1`) · 4-byte key
+  version · 12-byte random nonce (fresh per write) · `ciphertext || 16-byte GCM
+  tag`. Associated data is the header plus the big-endian student row id, so a
+  blob copied to another student's row fails authentication.
+- **Key:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a base64-encoded 32-byte key,
+  separate from `BACKUP_ENCRYPTION_KEY`; `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`
+  defaults to `1`. It is required when `DEBUG=false` and malformed values fail
+  Settings validation at boot. In debug an empty key still boots for
+  non-biometric paths, but enrollment/scan/pull fail closed.
+- **Failure handling:** missing/wrong key, key-version mismatch, unsupported
+  envelope version, unknown format, truncation, tampering, or transplanted
+  ciphertext raises a crypto error. Services log it and return 503
+  `face_embedding_unavailable`; stored bytes are never overwritten and the
+  student is never instructed to re-enroll.
+- **Legacy compatibility:** pre-encryption plaintext `FACEEMB1` rows remain
+  readable while a usable key is configured. New writes never produce
+  plaintext. The idempotent batched backfill CLI converts legacy rows and
+  verifies that none remain (see §2.3).
+- **`students.face_embedding`** (BYTEA NULL): encrypted `FACEENC1` envelope
+  (or a legacy `FACEEMB1` row before backfill).
 - **`students.face_embedding_algorithm`** (TEXT): `mobilefacenet-v1` or
   `mediapipe-v1` (landmark fallback).
-- **`students.face_embedding_version`** (INT): monotonic; bumped on every write.
-- **Encryption**: ⚠ **Not implemented.** The design is AES-256-GCM with a
-  server-side key. The BYTEA column holds the plaintext blob today.
+- **`students.face_embedding_version`** (INT): monotonic; bumped on every write
+  and on revoke/archive. Backfill deliberately leaves it unchanged.
 
-Enrollment persists the derived embedding only — the source photos are not
-stored or retrievable (privacy, D28). The earlier 128-float `mean`/`angles` JSON design is superseded; verification
-compares the enrolled embedding against a server-generated live embedding via
-cosine similarity (see §4 / security-model.md).
+Enrollment persists only the derived encrypted embedding — the source photos
+are not stored or retrievable (privacy, D28). The earlier 128-float
+`mean`/`angles` JSON design is superseded; verification compares the enrolled
+embedding against a server-generated live embedding via cosine similarity (see
+§4 / security-model.md).
 
-### 2.3 Supporting Columns
+### 2.3 Rollout and Backfill
+
+Deploy encryption-aware code first, then encrypt existing rows with the same
+production key the API uses:
+
+```bash
+cd backend
+PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli
+PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli --verify-only
+```
+
+The CLI processes non-null rows in id-ordered batches, validates and skips
+already-encrypted rows without rewriting them, aborts a batch before partial
+updates if it finds a bad row, leaves `face_embedding_version` unchanged, and
+exits non-zero if any plaintext rows remain. `--verify-only` performs the
+plaintext count without writing. See [runbooks.md](../operations/runbooks.md)
+Runbook 8 for the operational procedure.
+
+### 2.4 Supporting Columns
 
 | Column                            | Type             | Purpose                                       |
 | --------------------------------- | ---------------- | --------------------------------------------- |
-| `students.face_embedding`         | BYTEA NULL       | Real 512-d embedding (encryption not implemented) |
+| `students.face_embedding`         | BYTEA NULL       | AES-256-GCM `FACEENC1` envelope wrapping the 512-d `FACEEMB1` embedding |
 | `students.face_enrolled_at`       | TIMESTAMPTZ NULL | Timestamp of last enrollment                  |
 | `students.face_embedding_version` | INT DEFAULT 0    | Monotonic version; incremented on every write |
 
@@ -146,7 +190,8 @@ Student logs in
 Client checks cached version (IndexedDB)
     │
     ├─ Cache miss → GET /student/me/face-embedding
-    │                 Server returns { embedding: <base64 FACEEMB1 blob>, version: N }
+    │                 Server decrypts the stored envelope and returns
+    │                 { embedding: <base64 plaintext FACEEMB1 blob>, version: N }
     │                 Client stores in IndexedDB, encrypted with device WebCrypto key
     │
     ├─ Cache hit, version == N → no-op
@@ -163,7 +208,7 @@ Stored in IndexedDB (encrypted at rest via WebCrypto device key):
 
 ```json
 {
-  "embedding": "<base64 iv+ciphertext; server blob is plaintext>",
+  "embedding": "<base64 iv+ciphertext; server returned the decrypted FACEEMB1 payload>",
   "version": 42,
   "cached_at": "2026-08-25T10:30:00Z"
 }
@@ -174,10 +219,12 @@ passphrase.** The client calls `crypto.subtle.generateKey()`, producing a non-ex
 AES-GCM `CryptoKey` that it stores directly as a `CryptoKey` in IndexedDB. There is no salt,
 no user passphrase, and no keychain step. (IndexedDB can hold a non-extractable key, which is
 what makes this safe without a passphrase — and the encrypt-before-cache step is real
-(`encryptBlob`, a random IV per write). The gap T9 tracks is server-side, where the BYTEA column
-holds plaintext.)
+(`encryptBlob`, a random IV per write). Server-side at-rest encryption is covered in §2.2
+and ADR-101.)
 
-Decryption is client-side only; the raw embedding never touches localStorage unencrypted.
+The API response is the server-decrypted `FACEEMB1` payload; it is encrypted in transit by
+TLS and encrypted before cache by the client. The raw embedding never touches localStorage
+unencrypted.
 
 ### 3.2 Re-enrollment Policy
 
@@ -193,19 +240,25 @@ Decryption is client-side only; the raw embedding never touches localStorage une
 
 | Trigger                                | Action                                                    |
 | -------------------------------------- | --------------------------------------------------------- |
-| Student archived (`is_active = false`) | `face_embedding` set to NULL **and `face_embedding_version` incremented** (`student/service.py:571-574`) |
-| Admin manually revokes face data       | **Reachable** via `DELETE /admin/face-enrollment/{student_id}` (clears blob, bumps version) |
+| Student archived (`is_active = false`) | `face_embedding` set to NULL, `face_embedding_version` incremented, and the in-process embedding cache invalidated (`student/service.py::archive`) |
+| Admin manually revokes face data       | **Reachable** via `DELETE /admin/face-enrollment/{student_id}` (clears blob, bumps version, invalidates cache) |
 | Student graduates / transfers out      | Handled by archive flow above                             |
 
 Both triggers increment the version rather than leaving it alone: that is what invalidates a
-cached copy on the device. The original row claiming the version is "NOT reset" was wrong —
-archive bumps it, same as the revoke path it was contrasted with.
+cached copy on the device. Both also invalidate the server-side `get_face_embedding_cached`
+entry, so a revoked/archived student cannot be matched from a stale in-process copy. The
+original row claiming the version is "NOT reset" was wrong — archive bumps it, same as the
+revoke path it was contrasted with.
 
-When `face_embedding IS NULL` (or still holds a legacy stub), the scan is
-refused before liveness runs: `AttendanceService._require_face_enrollment`
-raises 403 `face_not_enrolled`, and a deserialization/stub check raises 400
-`stub_embedding`. Re-enrollment is required; there is no liveness-only path for
-an unenrolled student.
+When `face_embedding IS NULL`, the scan is refused before liveness runs:
+`AttendanceService._require_face_enrollment` raises 403 `face_not_enrolled`.
+Stored bytes are decrypted and format-validated before stub checks,
+deserialization, and the durable attempt counter: a missing/wrong key,
+tampered/transplanted ciphertext, unsupported envelope/key version, or unknown
+format (including legacy JSON stubs) fails closed with 503
+`face_embedding_unavailable`, is logged, leaves the stored row untouched, and
+consumes no attempt. Re-enrollment is required for an unenrolled student; there
+is no liveness-only path.
 
 ---
 
@@ -256,13 +309,16 @@ and non-empty PnP evidence); it does not observe the user. See
 
 ### 4.2 Embedding Comparison — Implemented
 
-Enrollment stores a real `FACEEMB1` embedding blob. During a scan the server
-resolves the student from the token, deserializes `students.face_embedding`,
-and generates the live embedding server-side from `live_face_image` via
-MobileFaceNet (landmark fallback). When the image is absent it accepts the
-client-supplied `live_face_embedding` as a fallback. It then computes
+Enrollment stores a real `FACEEMB1` embedding wrapped in the `FACEENC1`
+envelope. During a scan the server resolves the student from the token, decrypts
+`students.face_embedding` (before the durable attempt counter), and generates
+the live embedding server-side from `live_face_image` via MobileFaceNet
+(landmark fallback). When the image is absent it accepts the client-supplied
+`live_face_embedding` as a fallback. It then computes
 `cosine_similarity(ref_emb, live_emb)`. The resulting score drives the bands in
-§4.3. The image is client-captured, so the server cannot verify its provenance.
+§4.3. A missing/wrong key or tampered/unsupported blob returns 503
+`face_embedding_unavailable` without consuming an attempt. The image is
+client-captured, so the server cannot verify its provenance.
 
 ### 4.3 Score Bands & Outcomes
 
@@ -282,6 +338,8 @@ Thresholds are configurable via environment variables:
 | `FACE_MATCH_THRESHOLD`   | `0.70`  | Score at or above which the computed similarity auto-passes |
 | `FACE_REVIEW_BAND_LOW`   | `0.65`  | Lower bound of the review band                         |
 | `FACE_EMBEDDING_VERSION` | `1`     | Embedding format version (for future model migrations) |
+| `FACE_EMBEDDING_ENCRYPTION_KEY` | — | Base64 32-byte at-rest key; required when `DEBUG=false` |
+| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | `1` | Active envelope key version |
 
 ### 4.4 Offline Verification (D30)
 
@@ -346,18 +404,20 @@ The server stores the full bundle in `attendance_records.liveness_evidence`
 
 | Method | Path                                         | Role    | Description                                                                               |
 | ------ | -------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
-| POST   | `/admin/face-enrollment/{student_id}`        | Admin   | Upload 3 images (multipart); server validates quality gates and stores a `FACEEMB1` embedding (MobileFaceNet, landmark fallback) |
+| POST   | `/admin/face-enrollment/{student_id}`        | Admin   | Upload 3 images (multipart); server validates quality gates, generates a `FACEEMB1` embedding (MobileFaceNet, landmark fallback), and stores it AES-256-GCM encrypted |
 | GET    | `/admin/face-enrollment/{student_id}`       | Admin   | Check enrollment status, version, enrolled_at (returns `{ enrolled, face_enrolled_at?, face_embedding_version? }`) |
-| DELETE | `/admin/face-enrollment/{student_id}`       | Admin   | Revoke enrollment: clears the blob, nulls `face_enrolled_at`, bumps `face_embedding_version` (204) |
-| GET    | `/student/me/face-embedding`                 | Student | Version-gated pull; returns embedding + version whenever the client's cached version differs from the server's (a client-ahead version re-syncs after a DB reset/restore) |
+| DELETE | `/admin/face-enrollment/{student_id}`       | Admin   | Revoke enrollment: clears the blob, nulls `face_enrolled_at`, bumps `face_embedding_version`, invalidates cache (204) |
+| GET    | `/student/me/face-embedding`                 | Student | Version-gated pull; decrypts and returns plaintext `FACEEMB1` + version whenever the client's cached version differs from the server's (a client-ahead version re-syncs after a DB reset/restore) |
 
 `GET /student/me/face-embedding` returns **404 `face_embedding_not_found`** when the student has
 no embedding. That code is defined in `features/student/exceptions.py` (not `face_enrollment`’s) and
 is documented in `api-contracts.md`, but was missing from this table.
 
 The enrollment feature raises `invalid_image` (400, empty/oversized/undecodable),
-`no_face_detected` (400), `multiple_faces` (400) and `quality_too_low` (422) — see §2.1.
-The 404 above comes from the student slice.
+`no_face_detected` (400), `multiple_faces` (400), `quality_too_low` (422), and
+`face_embedding_unavailable` (503, key/encryption operational failure) — see §2.1.
+The student pull and scan also raise 503 `face_embedding_unavailable` on decryption/
+format failures and 404 `face_embedding_not_found` on a missing row.
 
 ---
 
@@ -369,6 +429,7 @@ The 404 above comes from the student slice.
 | Sibling confusion  | **Partially mitigated** | Server-side matching now runs, but no PAD CNN; twin separation remains an accepted risk (D31). |
 | Photo/video replay | Partially mitigated   | The fixed blink + turn challenge raises the cost of casual replay, but the evidence is client-asserted; a modified client can forge it. Video replay remains a theoretical vector (acknowledged).                          |
 | Model staleness    | Implemented           | Enrollment now generates a real 512-d embedding (MobileFaceNet ONNX, landmark fallback). If the model or algorithm changes, bump `FACE_EMBEDDING_VERSION` and re-enroll the roster. |
+| Key rotation       | Out of scope (v1)     | One active `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`; envelopes with another key version fail closed. Rotating or losing the key requires a future re-wrap tool or re-enrollment. |
 
 ---
 

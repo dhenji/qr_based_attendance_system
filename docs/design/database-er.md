@@ -619,7 +619,7 @@ erDiagram
 > - `attendance_records → sync_queue` is an **offline queue**, not a relational child. `sync_queue.record_data` stores a serialized attendance record as JSON; written by client's offline worker; no enforced FK.
 > - `app_settings` and `backup_log` have **no foreign keys at all** — neither is a child of any table, and they appear in no cardinality row above. `app_settings` is a standalone key/value config table; `backup_log` records backup runs and is written by `system/service.py::SystemService.run_backup` for both manual (`POST /admin/backups`) and scheduled (`run_scheduled_backup`) triggers; failed runs are committed in an independent session (ADR-100). An earlier revision of this diagram drew a `users → backup_log` edge; there is no such column.
 > - `course_professors` uses **effectiveness dating** (D7/D8): a session's professor of record is the `course_professors` row where `session.created_at::date BETWEEN effective_from AND COALESCE(effective_to, 'infinity')` AND `semester` matches.
-> - `students.face_embedding` stores a real 512-d `FACEEMB1` embedding (D28/D43); encryption at rest is not implemented.
+> - `students.face_embedding` stores a real 512-d `FACEEMB1` embedding wrapped in an AES-256-GCM `FACEENC1` envelope (D28/D43, ADR-101); legacy plaintext rows are converted by the backfill CLI.
 > - `year_levels.term_structure` JSONB: `{"terms":[{"code":"1st_sem","label":"1st Semester"},...]}` (D3).
 > - `sessions.expires_at` is a **regular column populated by the application service layer**: `max(scheduled_start_time, created_at) + duration_minutes` (D12, D49); may extend beyond `scheduled_end_time` for overtime sessions.
 > - `ValidationStatus` enum: `present` · `late` · `absent` · `excused` · `pending` · `rejected` (D15).

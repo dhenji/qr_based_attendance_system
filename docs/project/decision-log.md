@@ -271,11 +271,15 @@
 
 ### ADR-028: Face Embedding — Admin-Enrolled, 3 Photos, Encrypted
 
-- **Decision (D28):** Face embedding: **admin-enrolled** via a dedicated admin section (NOT bundled into CSV import). Enrollment captures **3 photos** (front, left, right); server generates 512-d embeddings (MobileFaceNet), stores them in `students.face_embedding BYTEA` + `face_enrolled_at` + `face_embedding_version`. Encryption at rest is not implemented.  > **As-built note (2026-11-02)** — the pipeline described above is now
+- **Decision (D28):** Face embedding: **admin-enrolled** via a dedicated admin section (NOT bundled into CSV import). Enrollment captures **3 photos** (front, left, right); server generates 512-d embeddings (MobileFaceNet), stores them in `students.face_embedding BYTEA` + `face_enrolled_at` + `face_embedding_version`. Encryption at rest is **implemented** (AES-256-GCM, ADR-101).
+  > **As-built note (2026-11-02)** — the pipeline described above is now
   > implemented: enrollment generates a real 512-d `FACEEMB1` embedding
-  > (MobileFaceNet ONNX, landmark fallback) and stores it plaintext; scan
-  > computes cosine similarity server-side. Encryption at rest and offline
-  > comparison remain unimplemented (D29, D30).
+  > (MobileFaceNet ONNX, landmark fallback) and scan computes cosine similarity
+  > server-side.
+  > **As-built note (2026-12-17, ADR-101)** — encryption at rest is now
+  > implemented: new writes wrap the `FACEEMB1` plaintext in an AES-256-GCM
+  > `FACEENC1` envelope; legacy plaintext rows remain readable and are converted
+  > by the backfill CLI. Offline comparison remains unimplemented (D30).
 - **Date:** 2026-08-25
 - **Status:** Accepted
 - **Context:** Privacy — biometric enrollment is admin-supervised. 3 angles improve accuracy. Encryption at rest required.
@@ -297,10 +301,10 @@
 - **Context:** Embedding never leaves device in offline mode. Server re-verifies on sync? No — server trusts client score but validates liveness evidence.
 - **Consequences:** Offline queue item includes `face_match_score`, `liveness_evidence`. Server validates evidence, not embedding.
 
-> **Implementation status (ADR-068, 2026-11-02):** D28's real embedding
-> generation is implemented (encryption at rest is not). D30's offline
-> comparison is not implemented; comparison runs on sync. `face_match_score`
-> is server-computed.
+> **Implementation status (ADR-068, 2026-11-02; updated 2026-12-17):** D28's
+> real embedding generation and AES-256-GCM encryption at rest (ADR-101) are
+> implemented. D30's offline comparison is not implemented; comparison runs on
+> sync. `face_match_score` is server-computed.
 
 ### ADR-031: Fixed Liveness Sequence — Blink → Left → Right
 
@@ -1511,6 +1515,10 @@
 
 > **Amended (2026-11-02):** server-side embedding comparison is now implemented
 > (cosine similarity). Liveness evidence remains client-asserted.
+> **Amended (2026-12-17):** the stored template is now encrypted at rest
+> (ADR-101); the server decrypts it for comparison. This changes storage
+> protection, not the client-asserted nature of the liveness evidence or the
+> submitted image.
 
 - **Decision (D68):** The liveness challenge and face-match score are computed
   in the client and graded by the server only for internal consistency. The
@@ -2667,3 +2675,70 @@
   scheduling/lifecycle complexity and can race process shutdown.
   (3) *Drop failed rows and rely on logs only.* Rejected: regresses the
   admin panel and database-backed monitoring contract.
+
+### ADR-101: Face Embeddings Encrypted at Rest (AES-256-GCM)
+
+- **Decision (D28/T9):** Server-side biometric templates are stored as a
+  versioned AES-256-GCM envelope, not plaintext. `shared/face_embedding_crypto.py`
+  is the single encrypt/decrypt implementation: `FACEENC1` magic, 1-byte
+  envelope version (`1`), 4-byte key version, 12-byte random nonce per write,
+  and 16-byte GCM tag; the header plus the student row id is authenticated
+  associated data, binding the blob to its owner. The inner plaintext remains
+  the existing `FACEEMB1` serialization.
+- **Date:** 2026-12-17
+- **Status:** Accepted
+- **Context:** Issue #524 / D28 requires face embeddings to be encrypted at
+  rest. Enrolling and scanning already produce real 512-d embeddings, but the
+  BYTEA column held them in plaintext. Client-side IndexedDB caching was
+  already WebCrypto-encrypted; that does not protect a database dump or direct
+  DB read.
+- **Consequences:**
+  - **Key configuration:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a base64-encoded
+    32-byte key, separate from `BACKUP_ENCRYPTION_KEY`;
+    `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` defaults to `1`. It is required
+    when `DEBUG=false`, and malformed keys or versions fail Settings validation
+    at import/boot. Debug mode may boot without a key for non-biometric paths,
+    but enrollment, scan, and pull fail closed until one is set.
+  - **Write paths:** `FaceEnrollmentService.enroll_face` encrypts before
+    assigning `students.face_embedding`; no production path writes plaintext.
+    Archive and revoke continue to clear the column, bump
+    `face_embedding_version`, and now also invalidate the in-process embedding
+    cache.
+  - **Read paths:** `AttendanceService.submit_scan` and
+    `StudentService.get_face_embedding` decrypt before stub checks,
+    deserialization, and use. Scan decryption happens before the durable attempt
+    counter, so a key/ciphertext failure does not consume an attempt. The pull
+    API still returns the server-decrypted plaintext `FACEEMB1` base64 payload
+    over TLS (no browser API shape change).
+  - **Fail closed:** Legacy plaintext `FACEEMB1` rows remain readable during
+    rollout only when a usable key is configured. Missing/wrong keys,
+    key-version mismatches, unsupported envelope versions, unknown formats,
+    truncation, tampering, and transplanted ciphertext (AAD mismatch) raise a
+    crypto error. Services log the operational error and return 503
+    `face_embedding_unavailable` with generic copy — never a re-enrollment
+    instruction and never overwriting stored bytes.
+  - **Backfill:** `features/face_enrollment/backfill.py` and
+    `features/face_enrollment/backfill_cli.py` wrap legacy plaintext rows in
+    id-ordered batches, validate/skip already-encrypted rows without
+    rewriting, preserve `face_embedding_version` (so clients need not re-pull),
+    abort a batch before partial updates on a bad row, and verify
+    `plaintext_remaining == 0` (non-zero exit if any remain). `--verify-only`
+    performs the same count.
+  - **No schema change:** the `students.face_embedding` column stays BYTEA;
+    no Alembic migration is required. Key rotation is out of scope for
+    envelope v1 (one active key version; mismatched versions fail closed).
+- **Alternatives considered:**
+  (1) *Postgres `pgcrypto`.* Rejected: would require DB-extension dependency,
+  key handling in SQL, and exposes plaintext to DB-side queries; application-
+  level AEAD with an env key keeps the existing service boundaries and is
+  consistent with the backup crypto approach (ADR-099).
+  (2) *Rewrite every legacy row during migration.* Rejected: migrations are
+  schema-only and cannot rely on the app key; an idempotent batched CLI gives
+  operators a resumable rollout and verification step.
+  (3) *Store ciphertext without AEAD/AAD.* Rejected: unauthenticated
+  encryption and row-swapping would go undetected; GCM plus student-id AAD
+  makes tampering and transplanting fail closed.
+  (4) *Treat decryption failure as "re-enroll".* Rejected: it would destroy
+  evidence on a key/configuration outage and would let a malformed row force a
+  student to retake biometrics; 503 operational error preserves the data and
+  surfaces the issue to operators.

@@ -110,7 +110,7 @@
 - Student CRUD: create, import (CSV), edit, archive, reactivate
 - Professor CRUD: create, edit, archive
 - Bulk CSV import with validation
-- Student face enrollment (3-photo capture; real 512-d embedding; encryption not implemented) (D28, D43)
+- Student face enrollment (3-photo capture; real 512-d embedding; AES-256-GCM encryption at rest, ADR-101) (D28, D43)
 - Program Management suite (replaces flat Course Management) (D38, D40)
   - Programs list, detail, year-level tabs, term structure editor
   - Year-level course list with CRUD
@@ -120,7 +120,7 @@
 
 | ID  | Decision                                                                                    |
 | --- | ------------------------------------------------------------------------------------------- |
-| D28 | Face enrollment: 3 photos (front/left/right); 512-d embedding (MobileFaceNet) implemented; encryption at rest not implemented |
+| D28 | Face enrollment: 3 photos (front/left/right); 512-d embedding (MobileFaceNet) implemented; AES-256-GCM encryption at rest implemented (ADR-101) |
 | D38 | Remove Year+Section Promotion; replace with Academic Structure Updates                      |
 | D40 | Admin nav: Dashboard · Students · Professors · Programs · Analytics · Audit Logs · Settings |
 | D43 | Multi-angle enrollment reduced to 3 photos                                                  |
@@ -307,7 +307,7 @@
 **Goal:** End-to-end testing across all portals, security validation, performance benchmarks.
 
 > **Status:** all deliverables landed and measured; suite was 707 collected cases
-> in 45 files at the time of this run (now 1215 in 97 — re-check with
+> in 45 files at the time of this run (now 1268 in 101 — re-check with
 > `pytest src/tests -q --collect-only`), green on SQLite and on Postgres. Load: 11.0 req/s over 5 minutes
 > with 30 virtual students, scan p50 18ms / p95 26ms / p99 33ms, zero spurious
 > duplicate rejections. Risk batch: 10,058 rows in 4.2s, identical with

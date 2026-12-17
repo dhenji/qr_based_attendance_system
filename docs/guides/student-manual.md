@@ -205,6 +205,7 @@ status.
   - `session_expired` — scanned after `expires_at`
   - `student_number_mismatch` — the number does not match your account
   - `stub_embedding` — your face enrollment needs to be updated; contact an administrator to re-enroll
+  - `face_embedding_unavailable` — face verification is temporarily unavailable; your enrollment is safe, so try again later or contact an administrator (do not re-enroll)
 - A scan whose `status` is `rejected` shows "This attendance was submitted outside the permitted time window. Check the attendance schedule with your professor."
 - **[Try Again]** — restart from Stage 1
 - **[Request Excuse]** — opens the excuse request form (for `absent`/`rejected` paths)

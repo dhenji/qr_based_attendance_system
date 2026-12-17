@@ -393,8 +393,9 @@ Seed 3 excuse requests to exercise all D21 paths:
 - D29: pull-on-login version check
 - D30: offline verification with cached embedding — **design only, not implemented**
 - Edge case: students without face enrollment are refused at scan time with
-  403 `face_not_enrolled` (or 400 `stub_embedding` for a legacy stub);
-  enrollment is required before the first scan
+  403 `face_not_enrolled`; ambiguous/unknown stored formats and decryption
+  failures fail closed with 503 `face_embedding_unavailable` without modifying
+  the row; enrollment is required before the first scan
 
 ---
 

@@ -256,8 +256,8 @@ item stays in `rejected` state with `last_error` for user visibility.
       │  OR                │
       │                    │
 │  4b. 200 {version, │  (version differs)
-│     embedding}    │  embedding is the server's
-│                    │  plaintext JSON blob
+│     embedding}    │  embedding is the server-decrypted
+│                    │  FACEEMB1 blob (stored as FACEENC1)
 │◄───────────────────│
 │                    │
 │  5. Encrypt with   │
@@ -397,7 +397,7 @@ sequenceDiagram
     API->>DB: SELECT face_embedding, face_embedding_version
     DB-->>API: version = 5, embedding = "enc blob"
 
-    API-->>S: 200 {version: 5, embedding: "plaintext blob"}
+    API-->>S: 200 {version: 5, embedding: "decrypted FACEEMB1 blob"}
 
     S->>S: Encrypt with device key (encryptBlob)
     S->>IDB: Upsert {student_id, version: 5, embedding: <ciphertext>}

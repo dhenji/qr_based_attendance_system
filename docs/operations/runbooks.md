@@ -246,9 +246,15 @@
 
 4. **Server stores the enrollment:**
    - It generates a real 512-d FACEEMB1 embedding (MobileFaceNet ONNX, landmark fallback)
-   - The blob is **plaintext** in `students.face_embedding` (BYTEA); encryption
-     is not implemented
+   - The embedding is AES-256-GCM encrypted with the production
+     `FACE_EMBEDDING_ENCRYPTION_KEY` and stored as a `FACEENC1` envelope in
+     `students.face_embedding` (BYTEA) — never plaintext
    - `face_embedding_version` is incremented and `face_enrolled_at` updated
+
+   If enrollment returns 503 `face_embedding_unavailable`, check that
+   `FACE_EMBEDDING_ENCRYPTION_KEY` is a valid base64 32-byte key in the API
+   environment and inspect logs. Do **not** clear the row or ask the student to
+   re-enroll until the key issue is ruled out.
 
 5. **If re-enrollment is for a different student** (replace old enrollment):
    - The new embedding supersedes the old blob
@@ -257,7 +263,7 @@
 
 ### Verification
 
-- [ ] `face_embedding` is NOT NULL and contains a real 512-d embedding
+- [ ] `face_embedding` is NOT NULL and starts with the `FACEENC1` envelope header (a legacy `FACEEMB1` row is readable during rollout but should be backfilled via Runbook 8)
 - [ ] `face_enrolled_at` reflects the new upload time
 - [ ] `face_embedding_version` is incremented
 - [ ] Student can complete the scan flow (session code → ID confirmation → liveness)
@@ -497,3 +503,78 @@ setup and troubleshooting detail: [email-setup.md](../deployment/email-setup.md)
 - [ ] `fly logs` shows no `Email delivery failed` over five minutes of normal
       traffic.
 - [ ] Affected users notified to retry (resending is safe).
+
+---
+
+## Runbook 8: Backfill Face Embedding Encryption
+
+**Purpose:** Convert legacy plaintext `FACEEMB1` rows in `students.face_embedding`
+to encrypted `FACEENC1` envelopes after deploying encryption-aware code, and
+verify that no plaintext rows remain.
+
+### Preconditions
+
+- Encryption-aware backend deployed; `DEBUG=false` already fails boot if the
+  key is missing, so confirm the API is up with the production key set
+- `FACE_EMBEDDING_ENCRYPTION_KEY` (base64 32 bytes) and
+  `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` match the running API
+- Database backed up (the backfill is idempotent, but a pre-change backup is
+  prudent)
+- **Never** use a different key from the running API: the envelope key version
+  and key must match or reads fail closed
+
+### Steps
+
+1. **Inspect how many plaintext rows remain (read-only):**
+
+   ```bash
+   cd backend
+   PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli --verify-only
+   ```
+
+   Exit code `0` means `plaintext_remaining=0`; non-zero means legacy plaintext
+   rows still need conversion. `--verify-only` is a read-only plaintext count;
+   the normal backfill run below additionally validates already-encrypted rows
+   with the configured key and aborts on a tampered/unsupported row.
+
+2. **Run the backfill with the production environment loaded:**
+
+   ```bash
+   cd backend
+   # ensure the shell exports the same FACE_EMBEDDING_ENCRYPTION_KEY /
+   # FACE_EMBEDDING_ENCRYPTION_KEY_VERSION / DATABASE_URL as the API
+   PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli
+   ```
+
+   The CLI processes non-null rows in id-ordered batches, skips already-
+   encrypted rows after validating them, preserves `face_embedding_version`,
+   and aborts a batch before partial updates when it encounters an unsupported
+   or tampered row. It is safe to re-run until it exits `0`.
+
+3. **Verify zero plaintext remains:**
+
+   ```bash
+   PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli --verify-only
+   ```
+
+4. **If the CLI aborts on a bad row:** do not delete/overwrite the row or tell
+   the student to re-enroll. Capture the CLI error, inspect the API logs, and
+   confirm the key/key version matches the one used at enrollment. A tampered
+   or transplant-check failure is an operational incident; restore from backup
+   if corruption is confirmed.
+
+### Verification
+
+- [ ] `--verify-only` exits `0` with `plaintext_remaining=0`
+- [ ] A normal backfill run reports zero plaintext rows remaining and leaves
+      `face_embedding_version` unchanged
+- [ ] A student pull (`GET /api/student/me/face-embedding`) and a scan succeed
+      with the backfilled rows
+- [ ] API logs show no `face_embedding_unavailable` decrypt errors
+
+### Key-loss note
+
+Envelope v1 has one active key version and no online rotation path. Losing the
+key makes existing ciphertext undecryptable (fail closed); recovery requires a
+future re-wrap tool or controlled re-enrollment. Treat
+`FACE_EMBEDDING_ENCRYPTION_KEY` with the same care as `BACKUP_ENCRYPTION_KEY`.

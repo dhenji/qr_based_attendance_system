@@ -1708,10 +1708,10 @@ deployment; this screen manages all subsequent ones.
 
 > **Design mockup** for the admin face-enrollment flow (D28). The shipped UI is
 > a modal on `/admin/students`, not a dedicated route. It accepts **3 photos**
-> (front, left, right) as file uploads. The server now generates a real 512-d
-> embedding (MobileFaceNet) from those photos; AES-GCM encryption at rest is
-> still **not implemented**. See
-> [face-enrollment.md](../architecture/face-enrollment.md) §4.2.
+> (front, left, right) as file uploads. The server generates a real 512-d
+> embedding (MobileFaceNet) from those photos and stores it AES-256-GCM
+> encrypted at rest (`FACEENC1` envelope, ADR-101). See
+> [face-enrollment.md](../architecture/face-enrollment.md) §2.2.
 ```
 ┌────────────┬────────────────────────────────────────────────────┐
 │ ☰          │  Face Enrollment — John Doe (2021-01234)          │
@@ -1745,8 +1745,8 @@ deployment; this screen manages all subsequent ones.
 │            │                                                    │
 │            │  Step 3: Save & Enroll                             │
 │            │  [💾 Save Enrollment]                              │
-│            │  Current build stores a real 512-d embedding;       │
-│            │  encryption at rest is not implemented.           │
+│            │  Current build stores a real 512-d embedding in a  │
+│            │  FACEENC1 AES-256-GCM envelope (ADR-101).          │
 │            └────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -1951,7 +1951,7 @@ Partial failure:
 - **Excuse workflow**: three initiation paths (D21) — prof quick-excuse, prof-initiated with evidence, student-initiated request; bulk Excuse All Absent per session (D23)
 - **Scan flow**: strictly sequential single-page flow (D27 as amended by ADR-083) — session code/QR → student-ID confirmation → GPS location check → face liveness → result overlay. No student-ID QR is scanned, and the professor live page renders a join-link QR (`/student/scan?code=…`).
 - **Embedded conventions**: locked fields (§9), window math blocks, dual timers, full status legend, cohort badges, filter rails, lettered sub-screens (2.2a, 4.5b, etc.)
-- **Admin face enrollment** (4.14): modal on the Student Management page for enrolling student faces (D28); uploads 3 photos (front/left/right) and records enrollment. Real embedding generation is implemented (MobileFaceNet ONNX); encryption at rest is not implemented in this build.
+- **Admin face enrollment** (4.14): modal on the Student Management page for enrolling student faces (D28); uploads 3 photos (front/left/right) and records enrollment. Real embedding generation is implemented (MobileFaceNet ONNX) and the stored embedding is AES-256-GCM encrypted at rest (`FACEENC1`, ADR-101).
 - **Session History breakdown** (3.5): Present/Late/Absent counts per session for quick overview
 
 ---

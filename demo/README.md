@@ -116,6 +116,9 @@ The demo app image serves a production build through `vite preview`
 expose raw source files or stack traces. The client uses the same-origin
 fallback and Vite's preview proxy forwards `/api` to the `api` service.
 
-This uses `backend/.env.demo` (gitignored). Set a strong `JWT_SECRET` and SMTP
-values there if you want OTP codes delivered by email; otherwise the claim flow
-cannot complete with `DEBUG=false`. See `docs/developer/demo-tunnel.md`.
+This uses `backend/.env.demo` (gitignored). Set a strong `JWT_SECRET`, a
+base64-encoded 32-byte `FACE_EMBEDDING_ENCRYPTION_KEY` (`openssl rand -base64 32`),
+and SMTP values there if you want OTP codes delivered by email; otherwise the
+claim flow cannot complete with `DEBUG=false`, and the API fails at boot until
+a valid embedding key is set (the template's placeholder is intentionally
+invalid). See `docs/developer/demo-tunnel.md`.

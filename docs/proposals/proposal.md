@@ -328,7 +328,7 @@ Rejection reasons: `duplicate`, `outside_geofence`, `liveness_failed`, `face_mis
 | Charts          | Chart.js (+ date adapter)                          | Analytics dashboards wrapped in reusable Svelte component (D41) |
 | Analytics       | Heuristic thresholds (MVP), scikit-learn (upgrade) | At-risk scoring, compliance/participation metrics               |
 | Auth / Sessions | HMAC-SHA256                                        | Session code generation & verification                          |
-| Encryption      | AES-256-GCM (backup), pgcrypto (embeddings)        | Backup encryption, face embedding encryption at rest            |
+| Encryption      | AES-256-GCM (backup + face embeddings, app-level)  | Backup encryption, face embedding encryption at rest (`FACEENC1`, ADR-101) |
 | Hosting         | Docker + cloud VPS                                 | Deployment and scaling                                          |
 
 ### 6.2 High-Level Architecture
@@ -387,7 +387,7 @@ Students
   - year_level_id (FK → year_levels)
   - section (VARCHAR, retained per D2 — changes only via admin action)
   - is_active
-  - face_embedding (BYTEA, nullable — encrypted JSON blob: {"mean":[128f],"angles":{"front":[...],"left":[...],"right":[...]}} per D28/D43)
+  - face_embedding (BYTEA, nullable — AES-256-GCM `FACEENC1` envelope wrapping the serialized `FACEEMB1` 512-d embedding per D28/D43, ADR-101)
   - face_enrolled_at (TIMESTAMPTZ, nullable)
   - face_embedding_version (INT, default 0 — bumped on every write)
   - created_at, updated_at
