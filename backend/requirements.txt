@@ -10,6 +10,9 @@ alembic==1.13.1
 apscheduler==3.11.3
 PyJWT==2.13.0
 argon2-cffi==25.1.0
+# AES-256-GCM backup container (features/system/backup_crypto.py). In-process
+# because `openssl enc` does not implement AEAD modes.
+cryptography==51.0.1
 pyotp==2.9.0
 email-validator==2.2.0
 python-multipart==0.0.20
