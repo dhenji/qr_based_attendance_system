@@ -10,6 +10,15 @@ describe('toScanMessage', () => {
 		expect(toScanMessage(err, fallback)).toBe(SCAN_ERROR_MESSAGES.duplicate_scan);
 	});
 
+	it('keeps the enrollment safe when decryption is unavailable', () => {
+		const err = new APIError('face_embedding_unavailable', 'unavailable', undefined, 503);
+		const message = toScanMessage(err, fallback);
+
+		expect(message).toBe(SCAN_ERROR_MESSAGES.face_embedding_unavailable);
+		expect(message.toLowerCase()).not.toContain('re-enroll');
+		expect(message.toLowerCase()).not.toContain('overwrite');
+	});
+
 	it('appends remaining attempts when provided', () => {
 		const err = new APIError('face_mismatch', 'nope');
 		expect(toScanMessage(err, fallback, 2)).toBe(

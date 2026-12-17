@@ -425,7 +425,7 @@ class Student(Base):
     year_level_id = BigInteger FK → year_levels.id
     # RETAINED: section — kept as a snapshot on the row (year level via FK)
     # NEW:
-    face_embedding = LargeBinary NULL  -- BYTEA: encrypted JSON blob
+    face_embedding = LargeBinary NULL  -- BYTEA: AES-256-GCM FACEENC1 envelope
     face_enrolled_at = DateTime(timezone=True) NULL
     face_embedding_version = Integer default 0
     # DROP: course (string) — after backfill to FK-based year_levels/enrollments

@@ -984,6 +984,7 @@ Rules:
 
 - Never hardcode secrets — always use env vars.
 - `JWT_SECRET` required when `DEBUG=false` (validated in `config.py`).
+- `FACE_EMBEDDING_ENCRYPTION_KEY` required when `DEBUG=false`, base64-encoded 32 bytes, separate from `BACKUP_ENCRYPTION_KEY` (validated in `config.py`).
 - `BACKUP_ENCRYPTION_KEY` must be `openssl rand -base64 32`.
 - New env vars must be added to `.env.example` with comments.
 

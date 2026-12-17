@@ -22,7 +22,10 @@ Note: `cloudflared` runs as a container via the Compose `tunnel` profile, so no 
 Runtime configuration (demo env, gitignored):
 
 - Backend uses `backend/.env.demo` (gitignored; copy from `backend/.env.demo.example`);
-  set a strong `JWT_SECRET` and SMTP values there for real OTP emails.
+  set a strong `JWT_SECRET`, a valid base64 32-byte `FACE_EMBEDDING_ENCRYPTION_KEY`
+  (`openssl rand -base64 32`, distinct from `BACKUP_ENCRYPTION_KEY`), and SMTP
+  values there for real OTP emails. The example placeholder is intentionally
+  invalid so an unfilled file fails at boot under `DEBUG=false`.
 - `CORS_ORIGINS` can stay `http://localhost:5173` because the Vite preview proxy
   rewrites the Origin header; `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`.
 - Frontend: leave `PUBLIC_API_URL` unset/empty so the browser uses the current
@@ -77,6 +80,7 @@ Secrets live in `backend/.env.demo` (gitignored) — the demo compose `api` and
 
 ```env
 JWT_SECRET=<strong-random>
+FACE_EMBEDDING_ENCRYPTION_KEY=<openssl rand -base64 32>
 ```
 
 The compose pins the demo-safe runtime values in its `environment:` blocks
@@ -86,7 +90,7 @@ The compose pins the demo-safe runtime values in its `environment:` blocks
 Origin header, so the tunnel hostname needs no CORS entry (see Runtime
 configuration above). Restart the `api` service after editing the file:
 `docker compose -f docker-compose.demo.yml up -d api`. `DEBUG=false` requires a
-real `JWT_SECRET`.
+real `JWT_SECRET` and a valid base64 32-byte `FACE_EMBEDDING_ENCRYPTION_KEY`.
 
 ## 4. Seed demo data and rosters (aligns with demo/README.md)
 

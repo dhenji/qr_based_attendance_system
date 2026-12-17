@@ -7,9 +7,18 @@
 - `shared/face_embeddings.py` — `cosine_similarity`, `serialize_embedding`/
   `deserialize_embedding` (header `FACEEMB1`, dims 128/512),
   `embedding_from_base64`, `is_stub_embedding`.
-- Enrollment gate: `student.face_embedding is None` → 403 `face_not_enrolled`
-  (`attendance/service.py:582`); stub embeddings raise
-  `StubEmbeddingException`.
+- `shared/face_embedding_crypto.py` — AES-256-GCM `FACEENC1` envelope
+  (`encrypt_face_embedding`/`decrypt_face_embedding`, student-id AAD, fresh
+  nonce per write). Enrollment encrypts before storing; scan and the student
+  pull decrypt first; legacy plaintext `FACEEMB1` rows remain readable until
+  the backfill CLI converts them. Missing/wrong keys or corrupt envelopes
+  return 503 `face_embedding_unavailable`.
+- Enrollment gate: `student.face_embedding is None` → 403 `face_not_enrolled`.
+  Non-null stored bytes are decrypted and format-validated before stub checks
+  and deserialization; decryption/unknown-format failures raise 503
+  `face_embedding_unavailable` without consuming an attempt. The post-decryption
+  stub/deserialization checks remain as defense in depth; malformed client
+  `live_face_embedding` input still raises `StubEmbeddingException`.
 
 ## MediaPipe quality gates
 

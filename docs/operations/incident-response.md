@@ -68,7 +68,7 @@ ORDER BY hour DESC;
    ORDER BY created_at DESC;
    ```
 2. Check for same device fingerprints or GPS coordinates across rejections.
-3. Cross-reference with enrollment records for context. A missing or stale enrollment causes `face_not_enrolled` / `stub_embedding` rejections.
+3. Cross-reference with enrollment records for context. A missing or stale enrollment causes `face_not_enrolled` rejections; `face_embedding_unavailable` indicates a key/configuration or stored-template integrity incident, not a reason to re-enroll.
 4. Review liveness evidence and geofence distance; those are the layers that can reject a scan.
 
 ### Remediation

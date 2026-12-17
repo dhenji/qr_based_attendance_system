@@ -2,15 +2,18 @@
 
 Enrollment runs the shared quality gates from `shared/face_quality.py` before
 `shared/face_embedding_generator.py` produces a 512-d MobileFaceNet embedding.
-A gate failure names the photo and the gate (`front photo: No face detected`)
-so the UI can point at the failing input; the upload's content-type is not
-trusted. Revoke clears the stored embedding and invalidates the cache, so a
-stale vector cannot be used by a later match.
+The serialized `FACEEMB1` blob is encrypted with AES-256-GCM before it reaches
+`students.face_embedding`; a missing or unusable key fails closed with 503
+`face_embedding_unavailable`. A gate failure names the photo and the gate
+(`front photo: No face detected`) so the UI can point at the failing input; the
+upload's content-type is not trusted. Revoke clears the stored embedding and
+invalidates the cache, so a stale vector cannot be used by a later match.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -21,6 +24,10 @@ from core.config import Settings, get_settings
 from shared.audit import record_audit
 from shared.cache import invalidate_face_embedding
 from shared.enums import AuditAction, AuditEntity
+from shared.face_embedding_crypto import (
+    FaceEmbeddingCryptoError,
+    encrypt_face_embedding,
+)
 from shared.face_embedding_generator import (
     FaceEmbeddingGenerationError,
     generate_embedding_from_images,
@@ -34,8 +41,13 @@ from features.face_enrollment.exceptions import (
     QualityTooLowException,
 )
 from features.face_enrollment.schema import FaceEnrollmentResponse, FaceEnrollmentStatus
-from features.student.exceptions import StudentNotFoundException
+from features.student.exceptions import (
+    FaceEmbeddingUnavailableException,
+    StudentNotFoundException,
+)
 from features.student.model import Student
+
+logger = logging.getLogger(__name__)
 
 
 def _validate_photo(
@@ -144,7 +156,19 @@ class FaceEnrollmentService:
         except FaceEmbeddingGenerationError as e:
             raise NoFaceDetectedException(str(e)) from e
 
-        student.face_embedding = embedding_blob
+        try:
+            stored_blob = encrypt_face_embedding(
+                embedding_blob,
+                student_id=student.id,
+                settings=self._settings,
+            )
+        except FaceEmbeddingCryptoError as exc:
+            logger.exception(
+                "Failed to encrypt face embedding for student %s", student.id
+            )
+            raise FaceEmbeddingUnavailableException() from exc
+
+        student.face_embedding = stored_blob
         student.face_embedding_algorithm = algorithm
         student.face_enrolled_at = datetime.now(timezone.utc)
         student.face_embedding_version = (student.face_embedding_version or 0) + 1
@@ -207,12 +231,10 @@ class FaceEnrollmentService:
     def _face_snapshot(student: Student) -> dict[str, Any]:
         """Face state without the embedding.
 
-        The blob is deliberately never copied into an audit row; the
-        `face_embedding_version` bump is the signal that it changed. Once the
-        real pipeline lands (D28) the blob will also be encrypted at rest — today
-        it is the zero-filled `_stub_embedding_blob` placeholder, so the exclusion
-        is carrying the weight on its own. See security-model.md
-        *Client-Asserted Biometrics*.
+        The blob is deliberately never copied into an audit row. It is encrypted
+        at rest (D28), but `audit_logs` is readable by every admin, so the
+        `face_embedding_version` bump remains the only audit-visible change.
+        See security-model.md *Client-Asserted Biometrics*.
         """
         return {
             "enrolled": student.face_embedding is not None,

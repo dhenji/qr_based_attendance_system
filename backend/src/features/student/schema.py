@@ -135,7 +135,9 @@ class StudentImportResult(BaseModel):
 class FaceEmbeddingResponse(BaseModel):
     """Version-gated face-embedding pull.
 
-    `embedding` is the base64-encoded encrypted blob from `students.face_embedding` - opaque passthrough, decrypted client-side.
+    `embedding` is the base64-encoded plaintext `FACEEMB1` blob returned after
+    server-side decryption of `students.face_embedding`; the client encrypts it
+    for the local device cache.
     """
 
     version: int

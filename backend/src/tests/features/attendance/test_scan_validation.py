@@ -17,6 +17,7 @@ covered on both sides of every boundary.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -29,6 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import Settings
 
 from shared.enums import QueueStatus, ScannedVia, UserRole, ValidationStatus
+from shared.face_embedding_crypto import (
+    ENVELOPE_MAGIC,
+    encrypt_face_embedding,
+)
 from shared.face_embeddings import (
     cosine_similarity,
     deserialize_embedding,
@@ -61,6 +66,7 @@ from features.session.exceptions import (
 from features.session.model import Session
 from features.session.service import SessionService
 from features.student.exceptions import (
+    FaceEmbeddingUnavailableException,
     FaceNotEnrolledException,
     NotEnrolledException,
     StudentNotFoundException,
@@ -2296,3 +2302,169 @@ async def test_persist_scan_exception_receives_remaining_suffix(
         )
     )
     assert attempts == 1
+
+
+# --- face embedding encryption at rest (D28/T9) ---------------------------
+
+
+async def test_scan_matches_encrypted_enrollment(
+    test_db_session: AsyncSession,
+    factories: Factories,
+    settings: Settings,
+) -> None:
+    stack: dict[str, Any] = await seed(factories)
+    student = stack["student"]
+    ref = np.ones(128, dtype=np.float32) * 0.1
+    ref = ref / np.linalg.norm(ref)
+    plaintext = serialize_embedding(ref)
+    student.face_embedding = encrypt_face_embedding(
+        plaintext, student_id=student.id, settings=settings
+    )
+    assert student.face_embedding.startswith(ENVELOPE_MAGIC)
+    await test_db_session.commit()
+    service = AttendanceService(test_db_session, settings)
+
+    result = await service.submit_scan(
+        user_id=student.user_id,
+        payload=scan_request(
+            stack["session"],
+            student.student_id,
+            scanned_at=stack["session"].created_at + timedelta(minutes=2),
+        ),
+    )
+
+    assert result.status == ValidationStatus.PRESENT.value
+
+
+async def test_scan_tampered_embedding_fails_closed_without_consuming_attempt(
+    test_db_session: AsyncSession,
+    factories: Factories,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stack: dict[str, Any] = await seed(factories, attendance_attempt_limit=3)
+    student = stack["student"]
+    ref = np.ones(128, dtype=np.float32) * 0.1
+    ref = ref / np.linalg.norm(ref)
+    ciphertext = bytearray(
+        encrypt_face_embedding(
+            serialize_embedding(ref), student_id=student.id, settings=settings
+        )
+    )
+    ciphertext[-1] ^= 0x01
+    tampered = bytes(ciphertext)
+    student.face_embedding = tampered
+    await test_db_session.commit()
+    service = AttendanceService(test_db_session, settings)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(FaceEmbeddingUnavailableException) as exc_info:
+            await service.submit_scan(
+                user_id=student.user_id,
+                payload=scan_request(
+                    stack["session"],
+                    student.student_id,
+                    scanned_at=stack["session"].created_at + timedelta(minutes=2),
+                ),
+            )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "face_embedding_unavailable"
+    assert "re-enroll" not in exc_info.value.message.lower()
+    assert "overwrite" not in exc_info.value.message.lower()
+    assert any(
+        "Failed to decrypt face embedding" in record.message
+        for record in caplog.records
+    )
+    assert (await test_db_session.scalars(select(AttendanceAttemptCounter))).all() == []
+    assert (await test_db_session.scalars(select(Attendance))).all() == []
+    stored = await test_db_session.scalar(
+        select(Student.face_embedding).where(Student.id == student.id)
+    )
+    assert stored == tampered
+
+
+async def test_scan_missing_key_fails_closed_without_consuming_attempt(
+    test_db_session: AsyncSession,
+    factories: Factories,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stack: dict[str, Any] = await seed(factories, attendance_attempt_limit=2)
+    student = stack["student"]
+    original_blob = student.face_embedding
+    await test_db_session.commit()
+    bad_settings = settings.model_copy(update={"face_embedding_encryption_key": ""})
+    service = AttendanceService(test_db_session, bad_settings)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(FaceEmbeddingUnavailableException) as exc_info:
+            await service.submit_scan(
+                user_id=student.user_id,
+                payload=scan_request(
+                    stack["session"],
+                    student.student_id,
+                    scanned_at=stack["session"].created_at + timedelta(minutes=2),
+                ),
+            )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "face_embedding_unavailable"
+    assert "re-enroll" not in exc_info.value.message.lower()
+    assert any(
+        "Failed to decrypt face embedding" in record.message
+        for record in caplog.records
+    )
+    assert (await test_db_session.scalars(select(AttendanceAttemptCounter))).all() == []
+    stored = await test_db_session.scalar(
+        select(Student.face_embedding).where(Student.id == student.id)
+    )
+    assert stored == original_blob
+
+
+async def test_scan_legacy_json_stub_fails_closed_without_consuming_attempt(
+    test_db_session: AsyncSession,
+    factories: Factories,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A pre-encryption JSON stub is an unknown format: decrypt fails closed.
+
+    Decryption and format validation run before stub checks, so the legacy
+    placeholder yields 503 `face_embedding_unavailable`, logs the operational
+    error, consumes no attempt, and leaves the stored bytes untouched rather
+    than telling the student to re-enroll.
+    """
+
+    stack: dict[str, Any] = await seed(factories, attendance_attempt_limit=3)
+    student = stack["student"]
+    legacy_stub = b'{"stub": true, "version": 1, "mean": []}'
+    student.face_embedding = legacy_stub
+    await test_db_session.commit()
+    service = AttendanceService(test_db_session, settings)
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(FaceEmbeddingUnavailableException) as exc_info:
+            await service.submit_scan(
+                user_id=student.user_id,
+                payload=scan_request(
+                    stack["session"],
+                    student.student_id,
+                    scanned_at=stack["session"].created_at + timedelta(minutes=2),
+                ),
+            )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "face_embedding_unavailable"
+    assert "re-enroll" not in exc_info.value.message.lower()
+    assert "overwrite" not in exc_info.value.message.lower()
+    assert any(
+        "Failed to decrypt face embedding" in record.message
+        for record in caplog.records
+    )
+    assert (await test_db_session.scalars(select(AttendanceAttemptCounter))).all() == []
+    assert (await test_db_session.scalars(select(Attendance))).all() == []
+    stored = await test_db_session.scalar(
+        select(Student.face_embedding).where(Student.id == student.id)
+    )
+    assert stored == legacy_stub

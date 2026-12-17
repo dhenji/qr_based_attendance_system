@@ -8,11 +8,13 @@
 >
 > **Route**: `/admin/students` → **Enroll face** modal ([D28](../project/decision-log.md), [D43](../project/decision-log.md)). There is no dedicated `/admin/face-enrollment/{student_id}` page.
 
-> **Current build status (2026-11-02):** enrollment generates a real 512-d
-> embedding (MobileFaceNet ONNX, landmark fallback), stored plaintext; scans
-> compare the server-generated live embedding via cosine similarity. Encryption
-> at rest is not implemented. See
-> [face-enrollment.md](../architecture/face-enrollment.md) §4 and ADR-068.
+> **Current build status (2026-12-17):** enrollment generates a real 512-d
+> embedding (MobileFaceNet ONNX, landmark fallback) and stores it AES-256-GCM
+> encrypted at rest (`FACEENC1` envelope); scans decrypt it and compare the
+> server-generated live embedding via cosine similarity. A missing/wrong key or
+> unreadable envelope returns 503 `face_embedding_unavailable` and never asks
+> the student to re-enroll. See
+> [face-enrollment.md](../architecture/face-enrollment.md) §2.2 and ADR-101.
 
 ---
 
@@ -33,20 +35,24 @@
 
 Face enrollment accepts **3 image files** (front, left, right) per student
 ([D43](../project/decision-log.md)). The server generates a real 512-d
-`FACEEMB1` embedding and writes it to `students.face_embedding`
+`FACEEMB1` embedding, encrypts it with AES-256-GCM, and writes the `FACEENC1`
+envelope to `students.face_embedding`
 ([D28](../project/decision-log.md)):
 
 - **Embedding**: 512-d vector generated server-side (MobileFaceNet ONNX,
   landmark fallback).
 - **Version**: the `students.face_embedding_version` column increments on every
   upload (`FACE_EMBEDDING_VERSION`, currently `1`).
-- **Encryption**: The database blob is plaintext today. The student's
-  browser caches a pulled copy with AES-GCM in IndexedDB.
+- **Encryption**: The database blob is AES-256-GCM encrypted at rest
+  (`FACEENC1` envelope, server-side `FACE_EMBEDDING_ENCRYPTION_KEY`). The
+  student's browser caches a pulled copy with AES-GCM in IndexedDB.
 
 > **Enrollment is required to scan.** The server refuses an unenrolled student
-> with 403 `face_not_enrolled` (or 400 `stub_embedding` for a legacy stub), and a
-> scan compares the live embedding against the stored enrollment. Students must
-> be enrolled before their first scan.
+> with 403 `face_not_enrolled`, and a scan compares the live embedding against
+> the stored enrollment. Because stored bytes are decrypted and validated before
+> stub checks, a missing/wrong key, tampered ciphertext, unsupported format, or
+> legacy non-`FACEEMB1` stub fails closed with 503 `face_embedding_unavailable`
+> without modifying the row. Students must be enrolled before their first scan.
 
 ---
 
@@ -166,8 +172,10 @@ front, left, and right angles automatically.
 3. `shared/face_embedding_generator.generate_embedding_from_images` produces a
    real 512-d `FACEEMB1` embedding (MobileFaceNet ONNX, landmark fallback) by
    averaging the front/left/right vectors.
-4. Sets `face_enrolled_at` and increments `face_embedding_version`.
-5. Writes an audit row for the enrollment metadata. The blob itself is excluded
+4. Encrypts the embedding with AES-256-GCM (`FACEENC1`, fresh nonce, student-id
+   AAD) before storing it in `students.face_embedding`.
+5. Sets `face_enrolled_at` and increments `face_embedding_version`.
+6. Writes an audit row for the enrollment metadata. The blob itself is excluded
    from the audit snapshot.
 
 ### 5.2 Distribution & Use
@@ -181,11 +189,21 @@ front, left, and right angles automatically.
 
 ### 5.3 Encryption
 
-- **Server at rest**: Plaintext real 512-d embedding; application-level encryption
-  is **not implemented**.
+- **Server at rest**: AES-256-GCM encrypted `FACEENC1` envelope with a
+  server-side key (`FACE_EMBEDDING_ENCRYPTION_KEY`, base64 32 bytes; required
+  when `DEBUG=false`, separate from the backup key). Legacy plaintext rows are
+  readable during rollout and converted by running the backfill CLI from
+  `backend/`:
+  `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli`
+  (re-run with `--verify-only` to confirm `plaintext_remaining=0`).
 - **On device**: The cached copy is AES-GCM encrypted with a non-extractable
   device key.
-- **In transit**: HTTPS in production.
+- **In transit**: HTTPS in production. The pull endpoint decrypts server-side
+  and returns the `FACEEMB1` payload over TLS; the browser API shape is
+  unchanged.
+- **Operational failure**: A missing/wrong key or tampered/unsupported stored
+  envelope returns 503 `face_embedding_unavailable` and is logged. It does not
+  ask the student to re-enroll and does not overwrite the stored template.
 
 ---
 
@@ -230,9 +248,9 @@ Use this script when explaining enrollment to students:
 > uploaded for enrollment.
 >
 > **What we store today**: The server generates a real face embedding (a
-> 512-d vector) from your photos and stores it in the database (plaintext
-> today; encryption at rest is not implemented). The uploaded photos are not
-> retained by the application.
+> 512-d vector) from your photos and stores it AES-256-GCM encrypted at rest
+> with a server-side key. The uploaded photos are not retained by the
+> application.
 >
 > **What we do with it**: During attendance, the server compares your live
 > face to the stored embedding. Attendance also uses a liveness challenge
@@ -250,9 +268,9 @@ Use this script when explaining enrollment to students:
 > - Your enrollment is cleared if your account is archived (not merely toggled inactive)
 > - The device cache is encrypted in transit and at rest in IndexedDB
 >
-> **Storage**: The server holds a real face embedding in
-> `students.face_embedding` (plaintext today). Your browser may cache a pulled
-> copy encrypted with AES-GCM.
+> **Storage**: The server holds an encrypted face embedding in
+> `students.face_embedding` (AES-256-GCM at rest). Your browser may cache a
+> pulled copy encrypted with AES-GCM.
 >
 > **Questions?** Contact your administrator or refer to the
 > [Face Enrollment Architecture](../architecture/face-enrollment.md) for
@@ -272,6 +290,8 @@ Use this script when explaining enrollment to students:
 | "No face detected" / "too many faces"    | Backend quality gate rejected the photo (detection/multiple faces) | Retake the named photo with one face centered and well lit |
 | "Image quality too low"                  | Backend quality gate (brightness/size/centering/sharpness/eyes) | Retake the named photo; improve lighting and hold still |
 | "Something went wrong. Please try again." (HTTP 500) | Unexpected server error; previously an `UnboundLocalError` in `FaceEnrollmentService.enroll_face` | Retry; if it persists, check server logs and the captured photo |
+| "Face services are temporarily unavailable." (HTTP 503, `face_embedding_unavailable`) | Server key missing/misconfigured or stored envelope failed authentication/decryption | Check `FACE_EMBEDDING_ENCRYPTION_KEY` on the API and process logs; do **not** re-enroll or clear the row. Retry after the key/configuration is fixed |
+| Legacy rows still plaintext after deploy | Encryption-aware code deployed before backfill | From `backend/`, run `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` with the production key, then `--verify-only` |
 
 ---
 
@@ -283,10 +303,12 @@ Use this script when explaining enrollment to students:
 | API: Upload 3 photos         | `POST /admin/face-enrollment/{student_id}` (multipart)             |
 | API: Check enrollment status | `GET /admin/face-enrollment/{student_id}`                          |
 | Student: Pull embedding      | `GET /student/me/face-embedding` (version-gated)                   |
+| Operator: Encrypt legacy rows | From `backend/`: `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` |
 | Architecture docs            | [Face Enrollment Architecture](../architecture/face-enrollment.md) |
 
 ---
 
-_For the embedding format, current limitations (encryption at rest), and the
-matching pipeline, see the [Face Enrollment Architecture](../architecture/face-enrollment.md)
-and [Security Model](../architecture/security-model.md)._
+_For the embedding format, encryption-at-rest envelope, backfill procedure, and
+the matching pipeline, see the [Face Enrollment Architecture](../architecture/face-enrollment.md),
+[Security Model](../architecture/security-model.md), and
+[Operations Runbooks](../operations/runbooks.md)._

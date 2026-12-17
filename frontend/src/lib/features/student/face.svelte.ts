@@ -14,9 +14,10 @@
 // once per device. Two tabs racing key creation is benign: last write wins
 // and the loser re-pulls on its next login.
 //
-// Client-side embedding *compare* is a separate future slice: enrollment
-// blobs are still server stubs with no documented decrypt scheme, so there
-// is nothing meaningful to match against yet.
+// Client-side embedding *compare* is a separate future slice (D30): the
+// server now holds real encrypted embeddings, but the device cache is still
+// not decrypted for local matching. A pull failure (including 503
+// face_embedding_unavailable) leaves the last good cached blob untouched.
 
 import { APIError, get, isMockMode } from '$lib/api/client';
 import type { StudentFaceEmbeddingResponse } from '$lib/api/endpoints';
