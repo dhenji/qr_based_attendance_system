@@ -374,7 +374,7 @@ narrow the date range for the full export.
 - **Change Password**: Opens the recovery page (logged-in users skip email entry; password reuse allowed) — Policy: 8+ chars, 1 upper, 1 lower, 1 number, 1 symbol
 - **Set Up MFA**: TOTP authenticator app + backup codes
 - **Set Security Question**: Used for password reset fallback
-- **App Version**: Display only (currently 1.9.1)
+- **App Version**: Display only (currently 1.10.0)
 
 > Alongside security, the page carries device-local preferences — Appearance (Light/Dark theme) and push notifications. They are stored per browser, never per account, and the theme resets to Light at logout. Identity fields stay admin-managed per [D32](../project/decision-log.md).
 

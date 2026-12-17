@@ -409,7 +409,7 @@ Notifications live in the **bell icon** in the student topbar
 | **Appearance**    | Theme: Light / Dark                                                                                         |
 | **Notifications** | Push (on/off)                                                                                               |
 | **Security**      | Change Password (opens the recovery page; logged-in users skip email entry and reuse is allowed), Set Up MFA, Set Security Question |
-| **App Version**   | Display only (currently 1.9.1)                                                                              |
+| **App Version**   | Display only (currently 1.10.0)                                                                             |
 
 > GPS and camera access are requested by the scan flow itself, through the
 > browser's permission prompt — there are no saved privacy toggles.

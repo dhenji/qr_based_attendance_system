@@ -5,4 +5,4 @@ frontend's ``src/lib/shared/constants/app.ts``. The tag is authoritative; both
 constants are display-only and must move together.
 """
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.10.0"

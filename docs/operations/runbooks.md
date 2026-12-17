@@ -93,7 +93,7 @@
 
 - [ ] All expected tables present (`programs`, `year_levels`, `courses`, `students`, etc.)
 - [ ] Row counts match pre-disaster expectations
-- [ ] Application starts and `/health` returns `{"status":"ok","version":"1.9.1"}`
+- [ ] Application starts and `/health` returns `{"status":"ok","version":"1.10.0"}`
 - [ ] Spot-check: login works, recent attendance records visible
 
 ---

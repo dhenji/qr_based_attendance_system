@@ -535,7 +535,7 @@ curl -H "Authorization: Bearer $ADMIN_TOKEN" \
 
 | #   | Test           | Command                             | Expected                        |
 | --- | -------------- | ----------------------------------- | ------------------------------- |
-| 1   | API health     | `curl https://attendance-system-api.fly.dev/health`   | `{"status":"ok","version":"1.9.1"}` |
+| 1   | API health     | `curl https://attendance-system-api.fly.dev/health`   | `{"status":"ok","version":"1.10.0"}` |
 | 2   | API docs gated | `curl -s -o /dev/null -w '%{http_code}' https://attendance-system-api.fly.dev/docs` | `404` with `DEBUG=false` |
 | 3   | Frontend loads | Open `https://attendance-system.vercel.app`  | Page renders                    |
 | 4   | CORS           | Browser console on frontend         | No CORS errors                  |

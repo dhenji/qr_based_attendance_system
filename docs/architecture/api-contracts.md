@@ -174,7 +174,7 @@ the `/api` namespace and takes no bearer token — it is what a load balancer or
 |                  |                                                    |
 | ---------------- | -------------------------------------------------- |
 | **Auth**         | None                                               |
-| **Response 200** | `{ status: "ok", version: "1.9.1" }`               |
+| **Response 200** | `{ status: "ok", version: "1.10.0" }`              |
 
 `version` is `core/version.py::APP_VERSION`, the same value the portal footers
 display (kept in sync with the latest release tag). It is safe to expose: the

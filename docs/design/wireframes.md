@@ -784,7 +784,7 @@ Four-step flow. Each step advances after verification.
 │          │  ──── Security Question ────                         │
 │          │  [Set Security Question]                             │
 │          │                                                      │
-│          │  App version: 1.9.1                                  │
+│          │  App version: 1.10.0                                 │
 │          └──────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -1205,7 +1205,7 @@ duration_minutes, scheduled_end_time)`.
 │            │  ──── Security Question ────                       │
 │            │  [Set Security Question]                           │
 │            │                                                    │
-│            │  App version: 1.9.1                                │
+│            │  App version: 1.10.0                               │
 │            └────────────────────────────────────────────────────┘
 └─────────────────────────────────────────────────────────────────┘
 ```

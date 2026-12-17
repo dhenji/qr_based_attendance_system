@@ -11,7 +11,7 @@
 Returns basic liveness check:
 
 ```json
-{ "status": "ok", "version": "1.9.1" }
+{ "status": "ok", "version": "1.10.0" }
 ```
 
 - **200**: API is running and database connection succeeded (verified at startup via `SELECT 1`)
