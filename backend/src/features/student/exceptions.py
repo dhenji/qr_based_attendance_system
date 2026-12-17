@@ -150,6 +150,24 @@ class FaceEmbeddingNotFoundException(StudentDomainException):
         super().__init__(message=f"No face embedding stored for user {user_id}")
 
 
+class FaceEmbeddingUnavailableException(StudentException):
+    """503 - face data cannot be encrypted/decrypted safely; retain it.
+
+    Operational failures (missing/wrong key, tampered ciphertext, unsupported
+    envelope version, unknown stored format) must never tell the student to
+    re-enroll or overwrite the stored embedding. The underlying crypto error is
+    logged by the calling service.
+    """
+
+    status_code: int = 503
+    code: str = "face_embedding_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__(
+            message="Face services are temporarily unavailable. Please try again later."
+        )
+
+
 class CurrentPasswordInvalidException(StudentDomainException):
     """400 - the provided current password is incorrect."""
 

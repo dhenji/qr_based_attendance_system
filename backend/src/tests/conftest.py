@@ -30,6 +30,7 @@ leaves those untouched, which is why both styles coexist here.
 
 from __future__ import annotations
 
+import base64
 import os
 from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import datetime, time, timedelta, timezone
@@ -45,9 +46,16 @@ from typing import Any
 # `api.deps.settings` built from this same variable, so the two must agree.
 # It is also 32+ bytes, because PyJWT warns below that for HS256.
 TEST_JWT_SECRET = "test-secret-0123456789abcdef-0123456789"
+# Deterministic 32-byte AES-256-GCM key for face-embedding encryption at rest.
+# Assigned before `core.config` import so every Settings() built by routes and
+# services can encrypt/decrypt stored embeddings; tests that exercise a
+# missing or wrong key override it on Settings(...) directly.
+TEST_FACE_EMBEDDING_ENCRYPTION_KEY = base64.b64encode(bytes(range(32))).decode("ascii")
 os.environ["DEBUG"] = "true"
 os.environ["JWT_SECRET"] = TEST_JWT_SECRET
 os.environ["INSTITUTION_TIMEZONE"] = "UTC"
+os.environ["FACE_EMBEDDING_ENCRYPTION_KEY"] = TEST_FACE_EMBEDDING_ENCRYPTION_KEY
+os.environ["FACE_EMBEDDING_ENCRYPTION_KEY_VERSION"] = "1"
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
@@ -210,6 +218,8 @@ def settings() -> Settings:
     return Settings(
         debug=True,
         jwt_secret=TEST_JWT_SECRET,
+        face_embedding_encryption_key=TEST_FACE_EMBEDDING_ENCRYPTION_KEY,
+        face_embedding_encryption_key_version=1,
         face_match_threshold=0.70,
         face_review_band_low=0.65,
         institution_timezone="UTC",

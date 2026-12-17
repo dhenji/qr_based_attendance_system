@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.security import hash_password
 
+from shared.cache import _cache, get_face_embedding_cached
 from shared.enums import AuditAction, AuditEntity
 
 from api.deps import _get_active_user
@@ -93,6 +94,24 @@ async def test_reactivate_restores_login(
     tokens = await AuthService(test_db_session, settings).login(user.email, PASSWORD)
     assert tokens.mfa_pending is False
     assert await _get_active_user(test_db_session, user.id) is not None
+
+
+async def test_archive_invalidates_cached_face_embedding(
+    test_db_session: AsyncSession, factories: Factories
+) -> None:
+    program = await factories.program()
+    year = await factories.year_level(program)
+    student = await factories.student(year, face_embedding=b"FACEEMB1legacy")
+    await test_db_session.flush()
+    assert (
+        await get_face_embedding_cached(test_db_session, student.id)
+        == b"FACEEMB1legacy"
+    )
+    assert _cache.get(f"face_embedding:{student.id}") == b"FACEEMB1legacy"
+
+    await StudentService(test_db_session).archive(student_id=student.id, actor_id=None)
+
+    assert _cache.get(f"face_embedding:{student.id}") is None
 
 
 async def test_archive_unclaimed_student_is_noop(

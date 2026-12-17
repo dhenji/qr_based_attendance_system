@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from functools import lru_cache
 
 from pydantic import model_validator
@@ -56,6 +58,12 @@ class Settings(BaseSettings):
     face_embedding_dim: int = 512
     face_input_size: int = 112
     face_embedding_normalize: str = "minus_one_one"
+    # Server-side AES-256-GCM encryption for students.face_embedding at rest.
+    # Base64-encoded 32-byte key, separate from BACKUP_ENCRYPTION_KEY. Empty is
+    # allowed only when DEBUG=true for non-biometric development paths; face
+    # enrollment, scan, and pull fail closed until a key is configured.
+    face_embedding_encryption_key: str = ""
+    face_embedding_encryption_key_version: int = 1
 
     # GPS / geofence hardening
     gps_review_accuracy_threshold: float = 100.0
@@ -180,6 +188,32 @@ class Settings(BaseSettings):
     def require_jwt_secret_in_prod(self) -> "Settings":
         if not self.debug and not self.jwt_secret:
             raise ValueError("JWT_SECRET must be set when DEBUG=false")
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_face_embedding_encryption(self) -> "Settings":
+        raw_key = self.face_embedding_encryption_key.strip()
+        if raw_key:
+            try:
+                decoded = base64.b64decode(raw_key, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError(
+                    "FACE_EMBEDDING_ENCRYPTION_KEY must be valid base64"
+                ) from exc
+            if len(decoded) != 32:
+                raise ValueError(
+                    "FACE_EMBEDDING_ENCRYPTION_KEY must decode to 32 bytes"
+                )
+        elif not self.debug:
+            raise ValueError(
+                "FACE_EMBEDDING_ENCRYPTION_KEY must be set when DEBUG=false"
+            )
+
+        if not 1 <= self.face_embedding_encryption_key_version <= 0xFFFFFFFF:
+            raise ValueError(
+                "FACE_EMBEDDING_ENCRYPTION_KEY_VERSION must be a positive 32-bit integer"
+            )
 
         return self
 

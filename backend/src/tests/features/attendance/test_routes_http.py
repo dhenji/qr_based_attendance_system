@@ -19,6 +19,8 @@ whose bearer token the request carries.
 
 from __future__ import annotations
 
+import base64
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -27,13 +29,18 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import Settings
 from core.security import hash_password
 
 from shared.enums import UserRole, ValidationStatus
+from shared.face_embedding_crypto import encrypt_face_embedding
 from shared.face_embeddings import embedding_to_base64, serialize_embedding
 
 from features.attendance.model import Attendance, AttendanceAttemptCounter
-from tests.conftest import Factories, make_live_embedding
+from features.student.model import Student
+from tests.conftest import TEST_JWT_SECRET, Factories, make_live_embedding
+
+_LEGACY_FACE_BLOB = serialize_embedding(np.zeros(128, dtype=np.float32))
 
 # One point either side of the classroom coordinates below.
 INSIDE_LAT = 14.0001
@@ -489,7 +496,7 @@ async def test_face_embedding_is_returned_when_stale(
     api_client: Any, auth_headers: Any, factories: Factories
 ) -> None:
     stack = await linked_stack(factories)
-    stack["student"].face_embedding = b"stored-blob"
+    stack["student"].face_embedding = _LEGACY_FACE_BLOB
     stack["student"].face_enrolled_at = datetime.now(timezone.utc)
     stack["student"].face_embedding_version = 3
 
@@ -502,7 +509,7 @@ async def test_face_embedding_is_returned_when_stale(
     assert response.status_code == 200
     body = response.json()
     assert body["version"] == 3
-    assert body["embedding"]
+    assert base64.b64decode(body["embedding"]) == _LEGACY_FACE_BLOB
 
 
 async def test_face_embedding_is_204_when_current(
@@ -511,7 +518,7 @@ async def test_face_embedding_is_204_when_current(
     """PROMPT 5.4: 204 rather than an empty 200 when the client is up to date."""
 
     stack = await linked_stack(factories)
-    stack["student"].face_embedding = b"stored-blob"
+    stack["student"].face_embedding = _LEGACY_FACE_BLOB
     stack["student"].face_enrolled_at = datetime.now(timezone.utc)
     stack["student"].face_embedding_version = 3
 
@@ -535,7 +542,7 @@ async def test_face_embedding_is_returned_when_client_is_ahead(
     """
 
     stack = await linked_stack(factories)
-    stack["student"].face_embedding = b"stored-blob"
+    stack["student"].face_embedding = _LEGACY_FACE_BLOB
     stack["student"].face_enrolled_at = datetime.now(timezone.utc)
     stack["student"].face_embedding_version = 1
 
@@ -548,7 +555,148 @@ async def test_face_embedding_is_returned_when_client_is_ahead(
     assert response.status_code == 200
     body = response.json()
     assert body["version"] == 1
-    assert body["embedding"]
+    assert base64.b64decode(body["embedding"]) == _LEGACY_FACE_BLOB
+
+
+async def test_face_embedding_encrypted_row_is_decrypted_for_pull(
+    api_client: Any,
+    auth_headers: Any,
+    factories: Factories,
+    test_db_session: AsyncSession,
+    settings: Settings,
+) -> None:
+    stack = await linked_stack(factories)
+    student = stack["student"]
+    plaintext = serialize_embedding(
+        np.ones(128, dtype=np.float32) * 0.1, algorithm="mobilefacenet-v1"
+    )
+    student.face_embedding = encrypt_face_embedding(
+        plaintext, student_id=student.id, settings=settings
+    )
+    student.face_enrolled_at = datetime.now(timezone.utc)
+    student.face_embedding_version = 2
+    await test_db_session.commit()
+
+    response = await api_client.get(
+        "/api/student/me/face-embedding",
+        params={"current_version": 1},
+        headers=await auth_headers(stack["user"]),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["version"] == 2
+    assert base64.b64decode(body["embedding"]) == plaintext
+
+
+async def test_face_embedding_tampered_row_returns_503_without_reenroll_copy(
+    api_client: Any,
+    auth_headers: Any,
+    factories: Factories,
+    test_db_session: AsyncSession,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stack = await linked_stack(factories)
+    student = stack["student"]
+    student_id = student.id
+    plaintext = serialize_embedding(
+        np.ones(128, dtype=np.float32) * 0.1, algorithm="mobilefacenet-v1"
+    )
+    ciphertext = bytearray(
+        encrypt_face_embedding(plaintext, student_id=student_id, settings=settings)
+    )
+    ciphertext[-1] ^= 0x01
+    tampered = bytes(ciphertext)
+    student.face_embedding = tampered
+    student.face_enrolled_at = datetime.now(timezone.utc)
+    student.face_embedding_version = 2
+    await test_db_session.commit()
+    # Build headers before the failed request: its rollback expires ORM rows.
+    headers = await auth_headers(stack["user"])
+
+    with caplog.at_level(logging.ERROR):
+        response = await api_client.get(
+            "/api/student/me/face-embedding",
+            params={"current_version": 1},
+            headers=headers,
+        )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "face_embedding_unavailable"
+    assert "re-enroll" not in response.text.lower()
+    assert "overwrite" not in response.text.lower()
+    assert any(
+        "Failed to decrypt face embedding" in record.message
+        for record in caplog.records
+    )
+    stored = await test_db_session.scalar(
+        select(Student.face_embedding).where(Student.id == student_id)
+    )
+    assert stored == tampered
+
+    # Even when the client version matches, the pull decrypts before returning
+    # 204 so a corrupt stored blob cannot hide behind the version gate.
+    matching = await api_client.get(
+        "/api/student/me/face-embedding",
+        params={"current_version": 2},
+        headers=headers,
+    )
+    assert matching.status_code == 503
+    assert matching.json()["detail"]["code"] == "face_embedding_unavailable"
+
+
+async def test_face_embedding_pull_fails_closed_without_key(
+    api_client: Any,
+    auth_headers: Any,
+    factories: Factories,
+    test_db_session: AsyncSession,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import features.student.service as student_service
+
+    bad_settings = Settings(
+        debug=True,
+        jwt_secret=TEST_JWT_SECRET,
+        face_embedding_encryption_key="",
+        face_embedding_encryption_key_version=1,
+    )
+    monkeypatch.setattr(student_service, "get_settings", lambda: bad_settings)
+    stack = await linked_stack(factories)
+    student = stack["student"]
+    student_id = student.id
+    plaintext = serialize_embedding(
+        np.ones(128, dtype=np.float32) * 0.1, algorithm="mobilefacenet-v1"
+    )
+    ciphertext = encrypt_face_embedding(
+        plaintext, student_id=student_id, settings=settings
+    )
+    student.face_embedding = ciphertext
+    student.face_enrolled_at = datetime.now(timezone.utc)
+    student.face_embedding_version = 2
+    await test_db_session.commit()
+
+    with caplog.at_level(logging.ERROR):
+        response = await api_client.get(
+            "/api/student/me/face-embedding",
+            params={"current_version": 1},
+            headers=await auth_headers(stack["user"]),
+        )
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "face_embedding_unavailable"
+    assert "re-enroll" not in response.text.lower()
+    assert any(
+        "Failed to decrypt face embedding" in record.message
+        for record in caplog.records
+    )
+    stored = await test_db_session.scalar(
+        select(Student.face_embedding).where(Student.id == student_id)
+    )
+    assert stored == ciphertext
 
 
 async def test_face_embedding_is_404_when_never_enrolled(

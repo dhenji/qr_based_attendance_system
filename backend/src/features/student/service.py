@@ -5,12 +5,14 @@ Roster CRUD follows the admin CRUD template: archive/reactivate sync
 records (the RESTRICT foreign keys are the last line of defence). `get_schedule`
 joins active offerings and meetings and interprets schedule-day letters through
 `_meets_on` (`T`=Tuesday, `H`=Thursday, `U`=Sunday). Face embeddings are read
-through the shared cache for scan verification.
+through the shared cache, decrypted at rest, and returned as legacy `FACEEMB1`
+plaintext for the device-side cache.
 """
 
 from __future__ import annotations
 
 import base64
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -26,7 +28,7 @@ from core.timezones import resolve_timezone
 from shared.assignments import active_assignment_clause
 from shared.audit import record_audit
 from shared.base import BaseCRUD
-from shared.cache import get_face_embedding_cached
+from shared.cache import get_face_embedding_cached, invalidate_face_embedding
 from shared.csv_import import (
     CsvColumn,
     CsvEmailCheck,
@@ -38,6 +40,10 @@ from shared.csv_import import (
     strip_upper,
 )
 from shared.enums import AuditAction, AuditEntity
+from shared.face_embedding_crypto import (
+    FaceEmbeddingCryptoError,
+    decrypt_face_embedding,
+)
 from shared.pagination import PaginatedResponse, paginate_scalars
 from shared.query import apply_if, ilike_search
 from shared.schedule import day_weekdays
@@ -58,6 +64,7 @@ from features.program.model import Program, YearLevel
 from features.student.exceptions import (
     CurrentPasswordInvalidException,
     FaceEmbeddingNotFoundException,
+    FaceEmbeddingUnavailableException,
     PasswordReusedException,
     StudentAccountUnlinkedException,
     StudentEmailExistsException,
@@ -79,6 +86,8 @@ from features.student.schema import (
     StudentRead,
     StudentUpdate,
 )
+
+logger = logging.getLogger(__name__)
 
 ROSTER_CSV_COLUMNS: tuple[CsvColumn, ...] = (
     CsvColumn(
@@ -343,6 +352,18 @@ class StudentService:
         if blob is None:
             raise FaceEmbeddingNotFoundException(user_id)
 
+        try:
+            plaintext = decrypt_face_embedding(
+                blob,
+                student_id=student.id,
+                settings=self._settings,
+            )
+        except FaceEmbeddingCryptoError as exc:
+            logger.exception(
+                "Failed to decrypt face embedding for student %s", student.id
+            )
+            raise FaceEmbeddingUnavailableException() from exc
+
         server_version: int = student.face_embedding_version or 0
 
         # Equality, not `>=`: a device can hold a higher number than the
@@ -354,7 +375,8 @@ class StudentService:
             return None
 
         return FaceEmbeddingResponse(
-            version=server_version, embedding=base64.b64encode(blob).decode("ascii")
+            version=server_version,
+            embedding=base64.b64encode(plaintext).decode("ascii"),
         )
 
     async def get_schedule(self, *, user_id: int) -> ScheduleResponse:
@@ -586,6 +608,7 @@ class StudentService:
         student.face_embedding = None
         student.face_enrolled_at = None
         student.face_embedding_version = (student.face_embedding_version or 0) + 1
+        invalidate_face_embedding(student.id)
         await self._set_linked_user_active(
             user_id=student.user_id, is_active=False, actor_id=actor_id
         )

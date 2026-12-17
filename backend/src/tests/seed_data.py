@@ -805,9 +805,19 @@ async def seed(
                     "24-1006",
                     "24-1007",
                 }
+                import numpy as np
+
+                from shared.face_embeddings import serialize_embedding
+
+                seed_embedding = serialize_embedding(
+                    np.ones(128, dtype=np.float32) * 0.1,
+                    algorithm="mobilefacenet-v1",
+                )
                 for sid, student in students.items():
                     if sid in enrolled_ids:
-                        student.face_embedding = b"seed-embedding-v1"
+                        # Legacy plaintext FACEEMB1 blob; decryptable by the
+                        # API (and convertible via the backfill CLI).
+                        student.face_embedding = seed_embedding
                         student.face_enrolled_at = datetime(2026, 6, 10, tzinfo=UTC)
                         student.face_embedding_version = 1
                 await db.commit()

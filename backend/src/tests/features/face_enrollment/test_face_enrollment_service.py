@@ -1,30 +1,49 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 from shared.enums import AuditAction, AuditEntity
+from shared.face_embedding_crypto import (
+    ENVELOPE_MAGIC,
+    decrypt_face_embedding,
+)
+from shared.face_embeddings import serialize_embedding
 from shared.face_quality import FaceQualityResult
 
 import features.face_enrollment.service as face_enrollment_service
 from features.face_enrollment import router as face_router
 from features.face_enrollment.exceptions import InvalidImageException
 from features.face_enrollment.service import FaceEnrollmentService
-from features.student.exceptions import StudentNotFoundException
+from features.student.exceptions import (
+    FaceEmbeddingUnavailableException,
+    StudentNotFoundException,
+)
 from features.student.model import Student
 from features.system.model import AuditLog
+from tests.conftest import TEST_FACE_EMBEDDING_ENCRYPTION_KEY
 
 # Bypass quality gates in unit tests (quality is enforced via shared.face_quality)
 face_enrollment_service.assess_image_bytes = lambda _content: FaceQualityResult(ok=True)
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
 
-_SETTINGS = SimpleNamespace(attachments_max_bytes=1024, face_embedding_version=1)
+_SETTINGS = SimpleNamespace(
+    attachments_max_bytes=1024,
+    face_embedding_version=1,
+    face_embedding_encryption_key=TEST_FACE_EMBEDDING_ENCRYPTION_KEY,
+    face_embedding_encryption_key_version=1,
+)
 _PHOTO = b"\xff\xd8\xff fake-jpeg-bytes"
+_EMBEDDING_BLOB = serialize_embedding(
+    np.ones(128, dtype=np.float32) * 0.1, algorithm="mobilefacenet-v1"
+)
 
 
 class _FakeSession:
@@ -128,7 +147,7 @@ def test_status_unknown_student_404() -> None:
 # -- enroll -----------------------------------------------------------------
 
 
-def test_enroll_writes_stub_blob_and_bumps_version() -> None:
+def test_enroll_writes_encrypted_blob_and_bumps_version() -> None:
     session = _FakeSession(objs=(_student(),))
 
     result = _run(
@@ -137,11 +156,16 @@ def test_enroll_writes_stub_blob_and_bumps_version() -> None:
 
     student = session.store[(Student, 1)]
     assert student.face_embedding is not None
-    # New behavior: real embedding blob (versioned binary format)
+    assert student.face_embedding.startswith(ENVELOPE_MAGIC)
+    # The stored blob is encrypted; only the decrypted plaintext carries the
+    # versioned FACEEMB1 embedding.
     from shared.face_embeddings import deserialize_embedding, is_stub_embedding
 
-    assert not is_stub_embedding(student.face_embedding)
-    emb, algo, ver = deserialize_embedding(student.face_embedding)
+    plaintext = decrypt_face_embedding(
+        student.face_embedding, student_id=1, settings=_SETTINGS
+    )
+    assert not is_stub_embedding(plaintext)
+    emb, algo, ver = deserialize_embedding(plaintext)
     assert emb.shape[0] == 128
     assert student.face_enrolled_at is not None
     assert student.face_embedding_version == 1
@@ -162,6 +186,48 @@ def test_enroll_writes_stub_blob_and_bumps_version() -> None:
     }
     assert audit.new_value["enrolled"] is True
     assert audit.new_value["face_embedding_version"] == 1
+
+
+@pytest.mark.parametrize("key", ["", "not-base64!"])
+def test_enroll_fails_closed_without_valid_key(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    key: str,
+) -> None:
+    monkeypatch.setattr(
+        face_enrollment_service,
+        "generate_embedding_from_images",
+        lambda *args, **kwargs: (_EMBEDDING_BLOB, "mobilefacenet-v1"),
+    )
+    settings = SimpleNamespace(
+        attachments_max_bytes=1024,
+        face_embedding_version=1,
+        face_embedding_encryption_key=key,
+        face_embedding_encryption_key_version=1,
+    )
+    session = _FakeSession(objs=(_student(),))
+
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(FaceEmbeddingUnavailableException) as exc_info:
+            _run(
+                _service(session, settings).enroll_face(
+                    student_id=1, actor_id=7, **_enroll_kwargs()
+                )
+            )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.code == "face_embedding_unavailable"
+    assert "re-enroll" not in exc_info.value.message.lower()
+    assert "overwrite" not in exc_info.value.message.lower()
+
+    student = session.store[(Student, 1)]
+    assert student.face_embedding is None
+    assert student.face_embedding_version == 0
+    assert session.added == []
+    assert any(
+        "Failed to encrypt face embedding" in record.message
+        for record in caplog.records
+    )
 
 
 def test_enroll_unknown_student_404() -> None:

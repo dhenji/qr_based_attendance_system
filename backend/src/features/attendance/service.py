@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import logging
 import math
 import time
 from collections import Counter
@@ -46,6 +47,10 @@ from shared.enums import (
     QueueStatus,
     SyncStatus,
     ValidationStatus,
+)
+from shared.face_embedding_crypto import (
+    FaceEmbeddingCryptoError,
+    decrypt_face_embedding,
 )
 from shared.face_embedding_generator import (
     FaceEmbeddingGenerationError,
@@ -140,12 +145,15 @@ from features.session.exceptions import (
 )
 from features.session.model import Session
 from features.student.exceptions import (
+    FaceEmbeddingUnavailableException,
     FaceNotEnrolledException,
     NotEnrolledException,
     StudentNotFoundException,
 )
 from features.student.model import Student
 from features.sync.model import SyncQueue
+
+logger = logging.getLogger(__name__)
 
 EARTH_RADIUS_METERS: float = 6371000.0
 
@@ -503,6 +511,25 @@ class AttendanceService:
             payload.student_number,
             allow_expired=idempotency_key is not None,
         )
+
+        # Decrypt before stub checks, deserialization, or consuming an attempt:
+        # a missing/wrong server key or a corrupt/unknown envelope is an
+        # operational failure, not a student attempt. Stored bytes are never
+        # modified on failure.
+        stored_embedding: bytes | None = None
+        if student.face_embedding is not None:
+            try:
+                stored_embedding = decrypt_face_embedding(
+                    student.face_embedding,
+                    student_id=student.id,
+                    settings=self._settings,
+                )
+            except FaceEmbeddingCryptoError as exc:
+                logger.exception(
+                    "Failed to decrypt face embedding for student %s", student.id
+                )
+                raise FaceEmbeddingUnavailableException() from exc
+
         attempt_limit: int = db_session.attendance_attempt_limit or 0
 
         # Durable per-student attempt counter. Incremented in its own
@@ -526,9 +553,7 @@ class AttendanceService:
         try:
             await self._require_face_enrollment(student)
 
-            if student.face_embedding is None or is_stub_embedding(
-                student.face_embedding
-            ):
+            if stored_embedding is None or is_stub_embedding(stored_embedding):
                 raise StubEmbeddingException("Face enrollment requires re-enrollment")
 
             try:
@@ -540,7 +565,7 @@ class AttendanceService:
                     live_emb = generate_embedding_from_image(content)
                 else:
                     live_emb = embedding_from_base64(payload.live_face_embedding)  # type: ignore[arg-type]
-                ref_emb, _algo, _ver = deserialize_embedding(student.face_embedding)
+                ref_emb, _algo, _ver = deserialize_embedding(stored_embedding)
             except (FaceEmbeddingError, FaceEmbeddingGenerationError, ValueError) as e:
                 raise StubEmbeddingException(
                     "Face enrollment requires re-enrollment"
