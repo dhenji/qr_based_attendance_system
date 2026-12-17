@@ -409,7 +409,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1176 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1210 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |
@@ -432,7 +432,7 @@ migration, never the model**.
 | Backend coverage threshold | `--cov` is deliberately absent from `pytest.ini`'s `addopts`; no number is enforced | run on demand with `--cov=src/features --cov=src/shared --cov=src/core` |
 | Postgres leg of the backend cases | `TEST_DATABASE_URL` unset in CI; SQLite shims (`JSONB`→`JSON`, `BigInteger`→`INTEGER`, aware `DateTime`) cover the suite | Phase 9 status in `roadmap.md`: green on both |
 | Load / throughput | needs a live API in `BENCHMARK_MODE` plus locust | `performance-benchmarks.md` §7 |
-| Backup pipeline | host needs `openssl enc` with AEAD (`-aes-256-gcm`) | `performance-benchmarks.md` §7 — currently environment-blocked |
+| Backup pipeline | needs a live Postgres with `pg_dump`; encryption is in-process (`cryptography`) | `performance-benchmarks.md` §7 |
 | Frontend E2E tests | no Playwright suite yet; Vitest covers 364 unit/component cases in 46 files (thresholds 20/16/15/23) | manual |
 
 CI **reports**; it only blocks a merge once all four jobs are added as required

@@ -10,18 +10,13 @@ and automated retention pruning.
 
 Key properties:
 
-- Format: `pg_dump` custom format (`-Fc`), gzip-compressed, AES-256-GCM encrypted.
+- Format: `pg_dump` custom format (`-Fc`), gzip-compressed, AES-256-GCM
+  encrypted in-process with a versioned, chunked container
+  ([§3.4](#34-encryption-container)).
 - Storage: local volume (dev) / S3-compatible (prod) via `BACKUP_STORAGE_TYPE`.
 - Retention: last **30 daily** + **12 monthly** backups.
 - All backups logged in `backup_log` table.
 - Encryption key managed via environment variable with key-version tracking.
-
-> **Known defect (code):** the encryption stage runs
-> `openssl enc -aes-256-gcm`, which OpenSSL 3.x rejects with
-> `AEAD ciphers not supported` (`enc` does not implement AEAD modes). On such a
-> toolchain every backup run ends `failed` with the OpenSSL stderr on the log
-> row. The documentation above describes the cipher the code actually invokes;
-> the fix belongs in `backend/src/features/system/service.py`, not here.
 
 ---
 
@@ -65,7 +60,7 @@ BACKUP_EXCLUDE_OTP_CODES=true   # default: false (include everything)
 ### 3.1 Steps
 
 ```
-1. pg_dump -Fc → gzip → AES-256-GCM encrypt
+1. pg_dump -Fc → gzip → AES-256-GCM encrypt (in-process)
 2. Upload to storage backend (local / S3)
 3. Insert record into backup_log
 4. Prune old backups per retention policy
@@ -95,14 +90,18 @@ Trigger (scheduled or manual)
 ┌──────────────────────────────────────────────────────┐
 │ Step 2: Encrypt                                      │
 │                                                       │
-│   openssl enc -aes-256-gcm -salt -pbkdf2            │
+│   features.system.backup_crypto.encrypt_file()       │
 │     -in  backup.dump.gz                              │
 │     -out backup_20260825_020000.sql.gz.enc           │
-│     -pass env:BACKUP_ENCRYPTION_KEY                  │
+│     -key $BACKUP_ENCRYPTION_KEY                      │
 │                                                       │
-│   Stages run as separate subprocesses over files in  │
-│   one per-run temp dir — no stage pipes into the     │
-│   next, so a large dump is never buffered in memory. │
+│   In-process AES-256-GCM: one random PBKDF2 salt     │
+│   per file, 1 MiB independently authenticated        │
+│   chunks. No openssl subprocess or binary.           │
+│                                                       │
+│   pg_dump and gzip run as subprocesses over files     │
+│   in one per-run temp dir — no stage pipes into the   │
+│   next, so a large dump is never buffered in memory.  │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
@@ -197,6 +196,48 @@ BACKUP_RETENTION_MONTHLY=12
 BACKUP_EXCLUDE_OTP_CODES=false     # set true to skip otp_codes table
 ```
 
+### 3.4 Encryption Container
+
+`features/system/backup_crypto.py` owns the on-disk format and
+`features/system/backup_cli.py` is the operator entry point. The container is
+AES-256-GCM from the Python `cryptography` package; `openssl enc` is not
+involved (it does not implement AEAD modes).
+
+Header (49 bytes, big-endian):
+
+| Offset | Size | Field                                        |
+| ------ | ---- | -------------------------------------------- |
+| 0      | 8    | magic `ATTNBKUP`                             |
+| 8      | 1    | format version (`1`)                         |
+| 9      | 4    | PBKDF2-HMAC-SHA256 iterations (`600000`)     |
+| 13     | 4    | plaintext chunk size (`1048576`)             |
+| 17     | 16   | per-file random PBKDF2 salt                  |
+| 33     | 8    | per-file random nonce prefix                 |
+| 41     | 8    | plaintext length (gzip stream size)          |
+
+- The 256-bit key is derived from `BACKUP_ENCRYPTION_KEY` (UTF-8 passphrase)
+  with PBKDF2-HMAC-SHA256 and the per-file salt.
+- The body is the plaintext split into 1 MiB chunks; each record is
+  `ciphertext || 16-byte tag`.
+- Each chunk's 96-bit nonce is the 8-byte file prefix plus the 4-byte chunk
+  index. Its AAD is the 49-byte header plus the same index.
+- The length in the header makes truncation and appended data fail before
+  decryption; reordered chunks fail the tag check. A wrong key fails the tag
+  check on the first chunk.
+- There is no CBC/CFB fallback and no plaintext path.
+
+Decrypt (and re-encrypt for key rotation) with:
+
+```bash
+PYTHONPATH=backend/src backend/.venv/bin/python -m features.system.backup_cli decrypt \
+    --in  ./restore/backup_<timestamp>.sql.gz.enc \
+    --out ./restore/backup_<timestamp>.sql.gz
+```
+
+The key comes from `BACKUP_ENCRYPTION_KEY` (or `--key`). A failed decrypt
+exits non-zero and writes no output. See [runbooks.md](../operations/runbooks.md)
+§1 and §6 for the full procedures.
+
 ---
 
 ## 4. Backup Log Schema
@@ -228,29 +269,37 @@ CREATE TABLE backup_log (
 - A running PostgreSQL instance (restore is **destructive** — use a fresh or
   staging database).
 - `pg_restore` installed (same major version as target DB).
+- The backend virtualenv (or any Python environment with `cryptography`) for
+  the `backup_cli` decrypt step.
 
 ### 5.2 Restore Steps
 
 ```
-1. DOWNLOAD backup from storage
-   Local: copy from $BACKUP_LOCAL_DIR/
-   S3: aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/backup_20260825_020000.sql.gz.enc .
+1. DOWNLOAD backup from storage (into ./restore/)
+   Local: cp $BACKUP_LOCAL_DIR/backup_20260825_020000.sql.gz.enc ./restore/
+          cp $BACKUP_LOCAL_DIR/backup_20260825_020000.sql.gz.enc.sha256 ./restore/
+   S3: aws s3 cp s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/backup_20260825_020000.sql.gz.enc ./restore/
 
 2. VERIFY integrity (optional but recommended)
-   Local: sha256sum -c backup_20260825_020000.sql.gz.enc.sha256
+   The sidecar stores the blob's basename, so run the check from ./restore/:
+   Local: (cd ./restore && sha256sum -c backup_20260825_020000.sql.gz.enc.sha256)
      Expected: backup_20260825_020000.sql.gz.enc: OK
    S3: the sidecar is not uploaded — compare `sha256sum` output with the
      `sha256` column of the matching backup_log row.
 
-3. DECRYPT
-   openssl enc -aes-256-gcm -d -salt -pbkdf2 \
-     -in  backup_20260825_020000.sql.gz.enc \
-     -out backup.sql.gz \
-     -pass env:BACKUP_ENCRYPTION_KEY
+3. DECRYPT (writes to a temp file; the destination is replaced only after
+   every chunk authenticates)
+   PYTHONPATH=backend/src backend/.venv/bin/python -m features.system.backup_cli decrypt \
+     --in  ./restore/backup_20260825_020000.sql.gz.enc \
+     --out ./restore/backup_20260825_020000.sql.gz
+
+   BACKUP_ENCRYPTION_KEY supplies the passphrase. A wrong key, a modified
+   file, or a truncated file exits non-zero and leaves the destination
+   untouched.
 
 4. DECOMPRESS
-   gunzip backup.sql.gz
-   Output: backup.sql
+   gunzip ./restore/backup_20260825_020000.sql.gz
+   Output: ./restore/backup_20260825_020000.sql
 
    The dump inside is pg_dump custom format (-Fc) despite the .sql suffix;
    restore it with pg_restore, not psql.
@@ -259,7 +308,7 @@ CREATE TABLE backup_log (
    pg_restore -d $LIBPQ_DATABASE_URL \
      --no-owner --no-privileges \
      --clean --if-exists \
-     backup.sql
+     ./restore/backup_20260825_020000.sql
 
    $LIBPQ_DATABASE_URL is the SQLAlchemy URL with `+asyncpg` stripped
    (`postgresql+asyncpg://…` → `postgresql://…`); pg_restore rejects the
@@ -334,7 +383,7 @@ Body: {
 | Key in env     | Key is loaded from environment variable, never hardcoded. In prod, use a secrets manager (Vault, AWS Secrets Manager, etc.).                       |
 | Transport      | S3 transfers use HTTPS. Local files stay on encrypted volumes.                                                                                     |
 | Access control | Backup files should have `600` permissions (owner-only). S3 bucket policy restricts to admin IAM roles.                                            |
-| Integrity      | SHA-256 digest (local sidecar `….sql.gz.enc.sha256`, or `backup_log.sha256` for S3) verifies the encrypted blob hasn't been tampered with. Check on download before decrypt. |
+| Integrity      | AES-256-GCM authenticates every chunk (the header and chunk index are AAD), so tampering or truncation fails before plaintext is written. The SHA-256 digest (local sidecar `….sql.gz.enc.sha256`, or `backup_log.sha256` for S3) adds transport integrity; check it on download. |
 
 ---
 
@@ -346,7 +395,7 @@ Body: {
 | Backup size delta   | > 50% change from previous day   | Verify data or schema change    |
 | Backup duration     | > 10 minutes for < 1 GB DB       | Investigate I/O or DB locks     |
 | Prune failures      | Any delete error                 | Manual cleanup required         |
-| Encryption failures | Any openssl error                | Key rotation may be needed      |
+| Encryption failures | Any `backup_failed` row            | Check `backup_log.error`; a missing/invalid key is the usual cause |
 
 ---
 

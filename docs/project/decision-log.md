@@ -1500,11 +1500,11 @@
   load fixtures are the only source of `SEED-LOAD-*` sessions and 30
   `loadtestNN@load.uni.edu` accounts, and their emails must stay on a
   deliverable domain because the login contract validates with `EmailStr`
-  (reserved TLDs 422 on every login). `bench_timings.py --backup` needs `pg_dump`
-  and an OpenSSL whose `enc` supports AEAD; the 2026-10-04 run recorded the
-  backup leg as environment-blocked for exactly that reason. The gevent trap is
-  documented in AGENTS.md so the helpers are not "tidied" back into
-  `locustfile.py`.
+  (reserved TLDs 422 on every login). `bench_timings.py --backup` needs
+  `pg_dump` (encryption is in-process since ADR-099); the 2026-10-04 run
+  recorded the backup leg as environment-blocked because the old `openssl enc`
+  stage needed AEAD support. The gevent trap is documented in AGENTS.md so the
+  helpers are not "tidied" back into `locustfile.py`.
 
 ### ADR-068: Biometric Evidence Is Client-Asserted, and the Server Says So
 
@@ -2594,3 +2594,38 @@
   masks a server-side contract violation and remains racy under load.
   (3) *Return `204` and force a re-login after a password change.* Rejected:
   it reintroduces the exact #510 symptom.
+
+### ADR-099: In-Process AES-256-GCM Backup Container
+
+- **Decision:** Backup encryption is an in-process `cryptography` AES-256-GCM
+  pass over the gzip stream, not an `openssl enc` subprocess. The container is
+  versioned and chunked: a 49-byte header (magic `ATTNBKUP`, version `1`,
+  PBKDF2-HMAC-SHA256 iterations, 1 MiB chunk size, a per-file 16-byte salt, an
+  8-byte nonce prefix, and the plaintext length), then `ciphertext || tag` per
+  chunk. Each chunk's nonce is the file prefix plus its 4-byte index, and its
+  AAD is the header plus the same index.
+- **Date:** 2026-12-16
+- **Status:** Accepted
+- **Context:** `openssl enc` does not implement AEAD modes; OpenSSL 3.x rejects
+  `-aes-256-gcm` with `AEAD ciphers not supported`, so every backup ended
+  `failed` and no artifact was produced (issue #520). D39/T12 require
+  authenticated encryption, and the restore/key-rotation runbooks called the
+  same unsupported command.
+- **Consequences:** A backup run completes on a standard OpenSSL 3 host without
+  an `openssl` binary. `BACKUP_ENCRYPTION_KEY` stays a passphrase from the
+  environment; PBKDF2 derives the 256-bit key with a fresh salt per file. The
+  header's authenticated plaintext length makes truncation and appended data
+  fail before decryption, reordering fails the tag check, and a wrong key fails
+  closed. The pipeline streams the gzip file in 1 MiB chunks (no whole-dump
+  buffering) and runs the pass on a worker thread.
+  `features/system/backup_cli.py` (`decrypt` / `encrypt`) is the operator
+  restore and key-rotation entry point and writes through a 0600 temp file so a
+  failure leaves no plaintext.
+- **Alternatives considered:**
+  (1) *Keep `openssl enc` and switch to CBC.* Rejected: unauthenticated and it
+  breaks T12/D39.
+  (2) *Shell out to a separate GCM-capable tool.* Rejected: adds a host binary
+  and a second failure mode; `cryptography` is already a wheel-installable
+  Python dependency.
+  (3) *One GCM operation over the whole file.* Rejected: multi-GB dumps would
+  be buffered in memory.

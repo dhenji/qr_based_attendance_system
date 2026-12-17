@@ -307,14 +307,15 @@
 **Goal:** End-to-end testing across all portals, security validation, performance benchmarks.
 
 > **Status:** all deliverables landed and measured; suite was 707 collected cases
-> in 45 files at the time of this run (now 1176 in 95 — re-check with
+> in 45 files at the time of this run (now 1210 in 97 — re-check with
 > `pytest src/tests -q --collect-only`), green on SQLite and on Postgres. Load: 11.0 req/s over 5 minutes
 > with 30 virtual students, scan p50 18ms / p95 26ms / p99 33ms, zero spurious
 > duplicate rejections. Risk batch: 10,058 rows in 4.2s, identical with
-> `RISK_BATCH_WORKERS=1` and `=4` (DB-bound at this volume). **Backup leg is
-> environment-blocked:** the pipeline needs `openssl enc` with AEAD support for
-> `-aes-256-gcm`, which the bench host's OpenSSL build does not provide; the
-> re-run command and the exact error are recorded in
+> `RISK_BATCH_WORKERS=1` and `=4` (DB-bound at this volume).
+>
+> **Backup leg (fixed 2026-12-16):** the in-process AES-256-GCM pipeline
+> (ADR-099) replaced the unsupported `openssl enc` stage, so the backup run,
+> decrypt, and restore complete. The measured result is recorded in
 > [performance-benchmarks.md](../testing/performance-benchmarks.md) §7. See also
 > ADR-067 for where the seed and load harness live and why.
 >
