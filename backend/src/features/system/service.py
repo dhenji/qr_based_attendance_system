@@ -11,7 +11,8 @@ unless the operator opts out of the ephemeral ``otp_codes`` table):
    attachments bucket layout).
 5. Every run is recorded in ``backup_log``: a ``started`` row first, then
    ``completed`` (or ``failed`` with the error) — a run never leaves a
-   ``started`` row open.
+   ``started`` row open. Failed rows and their audit rows are committed in an
+   independent session so the caller's rollback cannot erase them.
 6. Retention pruning keeps the last 30 daily plus 12 monthly backups
    (first-of-month rows), and never drops below two remaining rows.
 
@@ -33,7 +34,12 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from sqlalchemy import Select, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+)
 
 from core.config import Settings, get_settings
 from core.database import database
@@ -335,15 +341,34 @@ def _to_audit_read(
     )
 
 
+def _backup_audit_snapshot(
+    row: BackupLog, *, include_error: bool = False
+) -> dict[str, Any]:
+    """Audit payload shared by completed and failed backup runs."""
+    snapshot: dict[str, Any] = {
+        "kind": row.kind,
+        "filename": row.filename,
+        "status": row.status,
+        "size_bytes": row.size_bytes,
+        "storage_backend": row.storage_backend,
+        "sha256": row.sha256,
+    }
+    if include_error:
+        snapshot["error"] = row.error
+    return snapshot
+
+
 class SystemService:
     """Database backups and retention pruning.
 
     The class form follows the sanctioned non-CRUD exception (session plus
     settings read by every method): both handles are built per request in
     `__init__` and used throughout. Only `flush()` is used here;
-    commit/rollback stays in the request dependency. The concurrency lock is
-    process-global (module level) so every instance — request handler,
-    scheduler job — sees the same guard.
+    commit/rollback stays in the request dependency, except for durable
+    failed-backup bookkeeping (`_persist_failed_backup`), which commits its
+    own short-lived session so the failure survives a caller rollback
+    (ADR-100). The concurrency lock is process-global (module level) so every
+    instance — request handler, scheduler job — sees the same guard.
     """
 
     def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
@@ -360,9 +385,12 @@ class SystemService:
         """Run the full pipeline and return the finished log row.
 
         Inserts the ``started`` row first so a later listing can poll it, marks
-        the row ``completed`` with size/hash/backend on success or ``failed``
-        with the error on any failure, then prunes. Refuses to run while
-        another backup holds the in-process lock.
+        the row ``completed`` with size/hash/backend on success, or removes the
+        pending row and independently commits a ``failed`` row with the error on
+        failure, then prunes on success. Refuses to run while another backup
+        holds the in-process lock. The failed row and audit row are committed in
+        an independent session because the request dependency and cron wrapper
+        roll back the caller's transaction (ADR-100).
 
         `actor_id` is the admin who asked for the run, or None for the nightly
         cron. `BackupLog` already records the operational outcome; the audit
@@ -417,10 +445,35 @@ class SystemService:
                                 tmp_enc=tmp_enc, digest=digest, filename=filename
                             )
                 except Exception as exc:  # noqa: BLE001 - failures land on the row
-                    row.status = BackupStatus.FAILED.value
-                    row.finished_at = datetime.now(timezone.utc)
-                    row.error = str(exc)[-ERROR_MAX_CHARS:]
-                    await self._session.flush()
+                    finished_at = datetime.now(timezone.utc)
+                    error = str(exc)[-ERROR_MAX_CHARS:]
+                    storage_backend = row.storage_backend
+                    encryption_key_version = row.encryption_key_version
+                    try:
+                        # A caller that somehow commits after catching the
+                        # re-raised exception must not leave the pending
+                        # `started` row alongside the durable failed row.
+                        await self._session.delete(row)
+                        await self._session.flush()
+                    except Exception:  # noqa: BLE001 - bookkeeping must not mask
+                        logger.exception(
+                            "Could not discard pending backup row %s", row.id
+                        )
+                    try:
+                        await self._persist_failed_backup(
+                            kind=kind,
+                            filename=filename,
+                            started_at=started_at,
+                            finished_at=finished_at,
+                            error=error,
+                            storage_backend=storage_backend,
+                            encryption_key_version=encryption_key_version,
+                            actor_id=actor_id,
+                        )
+                    except Exception:  # noqa: BLE001 - keep the original failure
+                        logger.exception(
+                            "Could not persist failed backup row for %s", filename
+                        )
                     raise
 
                 row.size_bytes = tmp_enc.stat().st_size
@@ -435,18 +488,65 @@ class SystemService:
                 action=AuditAction.CREATE,
                 entity_type=AuditEntity.BACKUP,
                 entity_id=row.id,
-                new_value={
-                    "kind": row.kind,
-                    "filename": row.filename,
-                    "status": row.status,
-                    "size_bytes": row.size_bytes,
-                    "storage_backend": row.storage_backend,
-                    "sha256": row.sha256,
-                },
+                new_value=_backup_audit_snapshot(row),
             )
 
             await self.prune_retention()
             return row
+
+    async def _persist_failed_backup(
+        self,
+        *,
+        kind: str,
+        filename: str,
+        started_at: datetime,
+        finished_at: datetime,
+        error: str,
+        storage_backend: str,
+        encryption_key_version: int,
+        actor_id: int | None,
+    ) -> None:
+        """Commit the failed row and audit row outside the caller's rollback.
+
+        `_get_db` and `run_scheduled_backup` both roll back the transaction
+        that called `run_backup`, so failure bookkeeping cannot ride it. Like
+        the lockout and attempt-counter bookkeeping, the failure fact has to
+        outlive the failed request/run; resolve the owning engine so the
+        short-lived session is independent even when the caller's session is
+        connection-bound. (`AsyncSession.get_bind()` returns the sync engine
+        and is not an alternative.)
+        """
+        bind: AsyncEngine | AsyncConnection = self._session.bind
+        engine: AsyncEngine = bind if isinstance(bind, AsyncEngine) else bind.engine
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as failure_session:
+            try:
+                row = BackupLog(
+                    filename=filename,
+                    kind=kind,
+                    size_bytes=0,
+                    sha256="",
+                    storage_backend=storage_backend,
+                    encryption_key_version=encryption_key_version,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    status=BackupStatus.FAILED.value,
+                    error=error,
+                )
+                failure_session.add(row)
+                await failure_session.flush()
+                await record_audit(
+                    failure_session,
+                    actor_id=actor_id,
+                    action=AuditAction.CREATE,
+                    entity_type=AuditEntity.BACKUP,
+                    entity_id=row.id,
+                    new_value=_backup_audit_snapshot(row, include_error=True),
+                )
+                await failure_session.commit()
+            except Exception:
+                await failure_session.rollback()
+                raise
 
     async def prune_retention(self) -> dict[str, int]:
         """Delete expired blobs and their log rows; returns what was removed."""
@@ -938,12 +1038,12 @@ class SystemService:
     async def read_backup_bytes(self, backup_id: int) -> tuple[BackupLog, bytes]:
         """Stored blob for a completed backup."""
         row = await self.get_backup(backup_id)
+        if row.status != BackupStatus.COMPLETED.value:
+            raise BackupNotFoundException(backup_id)
         if row.storage_backend == BackupStorage.S3.value:
             return row, await self._read_s3_bytes(
                 backup_id=backup_id, filename=row.filename
             )
-        if row.status != BackupStatus.COMPLETED.value:
-            raise BackupNotFoundException(backup_id)
         target = Path(self._settings.backup_local_dir) / row.filename
         try:
             return row, target.read_bytes()
@@ -1174,17 +1274,20 @@ async def run_scheduled_backup(settings: Settings | None = None) -> int | None:
     """Cron entry point: run one full backup and commit; None when skipped.
 
     Same reasoning as the risk batch for owning the transaction:
-    `SystemService.run_backup` only `flush()`es, relying on the request
-    dependency to commit, so a cron run has to commit the `backup_log` row
-    itself or lose it.
+    on success `SystemService.run_backup` only `flush()`es, relying on the
+    request dependency to commit, so a cron run has to commit the `backup_log`
+    row itself or lose it. A failed run's row and audit row are committed by
+    `run_backup` in an independent session, so this wrapper's rollback cannot
+    erase the failure (the pending `started` row is removed from the caller
+    session by `run_backup`).
 
     The unconfigured-key preflight is the reason this is a wrapper rather than
     a call to `run_backup`. Without an encryption key the pipeline cannot
     succeed, and letting it fail would write a `failed` row every night - the
     admin Backup panel would fill with failures nobody caused and the real ones
     would be lost in the noise. Skipping before touching the database keeps the
-    failure visible as one CRITICAL log line instead. `run_backup` itself is
-    unchanged, so a manual trigger still fails loudly on the row.
+    failure visible as one CRITICAL log line instead. That preflight lives only
+    here, so a manual trigger still fails loudly on the row.
 
     Returns the new backup id, or None when the run was skipped.
     """
@@ -1198,9 +1301,10 @@ async def run_scheduled_backup(settings: Settings | None = None) -> int | None:
     async with track(JOB_BACKUP), database.get_session() as session:
         service = SystemService(session, cfg)
         try:
-            # `actor_id` stays None: a cron run has no authenticated actor, and
-            # the audit row rides this wrapper's own commit the same way the
-            # `backup_log` row does.
+            # `actor_id` stays None: a cron run has no authenticated actor. On
+            # success the audit row rides this wrapper's own commit the same
+            # way the `backup_log` row does; a failed run commits its own row
+            # and audit row in an independent session.
             row = await service.run_backup(kind=BackupKind.FULL.value)
             await session.commit()
         except BackupInProgressException:

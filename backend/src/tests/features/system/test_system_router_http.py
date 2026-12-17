@@ -10,10 +10,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.config import Settings
 from core.exceptions import DomainException
 
-from shared.enums import BackupKind, BackupStatus, QueueStatus, UserRole
+from shared.enums import (
+    AuditAction,
+    AuditEntity,
+    BackupKind,
+    BackupStatus,
+    QueueStatus,
+    UserRole,
+)
 
 from features.sync.model import SyncQueue
-from features.system.model import AppSetting, BackupLog
+from features.system.exceptions import (
+    BackupFailedException,
+    BackupStorageUnconfiguredException,
+)
+from features.system.model import AppSetting, AuditLog, BackupLog
 from features.system.service import SystemService
 from tests.conftest import Factories
 
@@ -188,6 +199,116 @@ async def test_trigger_lists_and_downloads_backup(
         assert downloaded.status_code == 200
         assert downloaded.content == b"encrypted-backup-bytes"
         assert "attachment" in downloaded.headers["content-disposition"]
+
+        audits = (
+            await test_db_session.scalars(
+                select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+            )
+        ).all()
+        assert len(audits) == 1
+        assert audits[0].action == AuditAction.CREATE.value
+        assert audits[0].entity_id == backup_id
+        assert audits[0].new_value is not None
+        assert audits[0].new_value["status"] == BackupStatus.COMPLETED.value
+    finally:
+        app.dependency_overrides.pop(_get_system_service, None)
+
+
+@pytest.mark.parametrize(
+    ("error_cls", "message", "expected_status", "expected_code"),
+    [
+        (BackupFailedException, "pg_dump missing", 500, "backup_failed"),
+        (
+            BackupStorageUnconfiguredException,
+            "BACKUP_ENCRYPTION_KEY is not set",
+            503,
+            "storage_unconfigured",
+        ),
+    ],
+)
+async def test_failed_backup_persists_row_and_actor_audit(
+    api_client: Any,
+    auth_headers: Any,
+    factories: Factories,
+    settings: Settings,
+    test_db_session: AsyncSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error_cls: type[Exception],
+    message: str,
+    expected_status: int,
+    expected_code: str,
+) -> None:
+    from api.deps import _get_system_service
+    from main import app
+
+    admin = await factories.user(role=UserRole.ADMIN.value)
+    headers = await auth_headers(admin)
+    # The durable failure session is a separate transaction; its audit row's
+    # actor FK must see the seeded admin on Postgres too.
+    await test_db_session.commit()
+
+    cfg = settings.model_copy(
+        update={
+            "backup_storage_type": "local",
+            "backup_local_dir": str(tmp_path),
+            "backup_encryption_key": "test-key-0123456789abcdef",
+        }
+    )
+
+    async def _override_service() -> SystemService:
+        return SystemService(test_db_session, cfg)
+
+    app.dependency_overrides[_get_system_service] = _override_service
+    try:
+
+        async def _explode(self: SystemService, *, tmp_enc: Path) -> None:
+            raise error_cls(message)
+
+        monkeypatch.setattr(SystemService, "_run_pipeline", _explode)
+
+        triggered = await api_client.post("/api/admin/backups", headers=headers)
+
+        assert triggered.status_code == expected_status
+        assert triggered.json()["detail"]["code"] == expected_code
+
+        listed = await api_client.get("/api/admin/backups", headers=headers)
+
+        assert listed.status_code == 200
+        assert listed.json()["total"] == 1
+        (item,) = listed.json()["items"]
+        assert item["status"] == BackupStatus.FAILED.value
+        failed_id = item["id"]
+
+        rows = (await test_db_session.scalars(select(BackupLog))).all()
+        assert len(rows) == 1
+        failed = rows[0]
+        assert failed.id == failed_id
+        assert failed.finished_at is not None
+        assert failed.error == message
+        assert failed.size_bytes == 0
+        assert failed.sha256 == ""
+        assert failed.storage_backend == "local"
+        assert failed.encryption_key_version == int(cfg.backup_encryption_key_version)
+
+        audit = await test_db_session.scalar(
+            select(AuditLog).where(
+                AuditLog.entity_type == AuditEntity.BACKUP.value,
+                AuditLog.entity_id == failed_id,
+            )
+        )
+        assert audit is not None
+        assert audit.action == AuditAction.CREATE.value
+        assert audit.performed_by == admin.id
+        assert audit.new_value is not None
+        assert audit.new_value["status"] == BackupStatus.FAILED.value
+        assert audit.new_value["error"] == message
+
+        download = await api_client.get(
+            f"/api/admin/backups/{failed_id}/download", headers=headers
+        )
+        assert download.status_code == 404
+        assert download.json()["detail"]["code"] == "backup_not_found"
     finally:
         app.dependency_overrides.pop(_get_system_service, None)
 
