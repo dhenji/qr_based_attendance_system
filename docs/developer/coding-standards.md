@@ -467,7 +467,7 @@ slice's own session.
   - Admin CRUD services: **not injected** (don't need settings)
   - `AuthService`, `FaceEnrollmentService`, `SessionService`, `SystemService`, `AttendanceService`:
     `Settings` via `__init__(session, settings: Settings | None = None)` with `settings or get_settings()`
-- **Transaction boundary**: single `commit()` in `_get_db`, function-scoped so it runs before the response is sent (ADR-098); services only `flush()`
+- **Transaction boundary**: single `commit()` in `_get_db`, function-scoped so it runs before the response is sent (ADR-098); services only `flush()`, except durable bookkeeping that must survive a failed caller's rollback (lockout ADR-064, attendance attempt counters ADR-093, failed-backup rows/audit ADR-100).
 
 ### 1.10 Docstrings
 

@@ -327,15 +327,17 @@ Access via **System Settings** → **Academic Structure Updates** → **[Edit Pr
 - **Encryption**: AES-256-GCM in-process, with a per-file PBKDF2 salt and independently authenticated chunks (key from `BACKUP_ENCRYPTION_KEY`, key version tracked)
 - **Compression**: gzip
 - **Storage**: Local (`BACKUP_LOCAL_DIR`) or S3-compatible (`BACKUP_S3_BUCKET`, `BACKUP_S3_ENDPOINT`) via `BACKUP_STORAGE_TYPE`
-- **Retention**: Last 30 daily + 12 monthly (pruned automatically)
-- **Logging**: Every backup recorded in `backup_log` table
+- **Retention**: Last 30 daily + 12 monthly completed backups (pruned automatically; failed runs remain in `backup_log`)
+- **Logging**: Every backup run — completed or failed — is recorded in `backup_log`; failures store the error (`error`), and both completed and failed runs write an `audit_logs` row (`create` on `backup`)
 
 **To Run a Backup**:
 
 1. Go to **System Settings** (`/admin/system/settings`)
 2. Click **[💾 Backup Now]** in the Full Database Backup section
-3. Wait for completion — status updates to "Healthy" with timestamp
+3. Wait for completion — on success the Backup panel updates to "Healthy" with a timestamp; on failure the page shows the error banner, and reloading shows the failed run in the list
 4. Click **[📥 Download]** to retrieve the encrypted `.sql.gz.enc` file
+
+> **Failed runs**: a manual or scheduled failure remains in `backup_log` (and in the Backup panel as **Failed** when refreshed) and cannot be downloaded — only completed backups can be downloaded. Its failed row and audit row survive the failed request/cron transaction: manual failures are attributed to the requesting admin, while scheduled runs are unattributed (`performed_by` null). A scheduled run that skips because `BACKUP_ENCRYPTION_KEY` is unset (or because a backup is already running) writes no row and logs `CRITICAL`/`WARNING`; a pre-run configuration rejection such as an unsupported `BACKUP_STORAGE_TYPE` also writes no row ([ADR-100](../project/decision-log.md)).
 
 ### 7.2 Analytics Export
 

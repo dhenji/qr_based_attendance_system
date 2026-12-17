@@ -72,7 +72,7 @@ logging.basicConfig(
 | PostgreSQL      | `/var/log/postgresql/` or Docker logs | Connection pool exhaustion, deadlocks, slow queries |
 | Sync worker     | stdout                                | Stuck items, retry storms                           |
 | Risk batch      | stdout                                | Batch duration, skipped enrollments                 |
-| Backup pipeline | stdout/`backup_log` table             | Encryption failures, upload errors                  |
+| Backup pipeline | stdout/`backup_log` table             | Encryption failures, upload errors; failed runs are durable and audited (ADR-100) |
 
 ---
 
@@ -145,7 +145,7 @@ INFO: Risk batch completed: 247 students scored in 12.3s
 
 ### 4. Backup Freshness SLO
 
-**Definition:** Time since the last completed full backup (`backup_log.status ∈ started / completed / failed` per D47; a `failed` run counts as no completed backup for this SLO).
+**Definition:** Time since the last completed full backup (`backup_log.status ∈ started / completed / failed` per D47; a `failed` run counts as no completed backup for this SLO). Failed runs are durable on both manual and scheduled paths (`backup_log.status='failed'` with `error` and an audit row), so an admin can tell a failed run apart from a backup that never started; a cron run missing `BACKUP_ENCRYPTION_KEY` still skips before writing a row and logs `CRITICAL`.
 
 ```sql
 SELECT

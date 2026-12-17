@@ -406,7 +406,7 @@ All sensitive operations are logged in the audit trail:
 | Excuse create/approve/revoke                     | Yes    | `create` / `approve` / `reject` / `revoke` on `excuse`, plus the `attendance_records` each one restatus |
 | Session open/close                               | Yes    | `open` / `close` on `session`                   |
 | Face enrollment/re-enrollment/revoke             | Yes    | `update` for enroll/re-enroll and `revoke` for `DELETE /admin/face-enrollment/{student_id}`, both on `face_enrollment`; the embedding blob itself is never copied into the audit row |
-| Backup create/restore                            | Yes    | `create` on `backup`. **Restore is not implemented** — only download |
+| Backup create/restore                            | Yes    | `create` on `backup` for completed and failed runs (failed row + audit row commit independently so rollback cannot erase them; manual failures carry the requesting admin as `performed_by`, scheduled failures leave it null). **Restore is not implemented** — only download |
 | Academic structure changes (program/year/course) | Yes    | `create` / `update` / `archive` / `delete`      |
 | Schedule component changes                        | Yes    | `create` / `update` / `archive` on `offering_component` |
 | System settings changes                          | Yes    | `update` on `app_setting`, with the previous value |

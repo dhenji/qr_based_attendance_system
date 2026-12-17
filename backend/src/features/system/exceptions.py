@@ -22,7 +22,11 @@ class BackupStorageUnconfiguredException(SystemException):
 
 
 class BackupFailedException(SystemException):
-    """500 - a dump/compress/encrypt/upload step failed; the row is marked failed."""
+    """500 - a dump/compress/encrypt/upload step failed.
+
+    The failed row is committed independently so it survives caller rollback
+    (ADR-100).
+    """
 
     status_code: int = 500
     code: str = "backup_failed"
@@ -42,7 +46,7 @@ class BackupInProgressException(SystemDomainException):
 
 
 class BackupNotFoundException(SystemDomainException):
-    """404 - no backup row with this id, or its stored file is gone."""
+    """404 - missing backup row, non-completed row, or missing stored file."""
 
     status_code: int = 404
     code: str = "backup_not_found"

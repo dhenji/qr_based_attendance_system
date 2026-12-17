@@ -44,4 +44,5 @@ Key internal helpers: `_resolve_scan_parties`, `_decide_scan_outcome`,
 ## Transactions
 
 Services only `flush()`; `_get_db` commits on success / rolls back on
-exception.
+exception. Durable bookkeeping (lockout ADR-064, attempt counters ADR-093,
+failed-backup rows/audit ADR-100) commits on its own session.

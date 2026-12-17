@@ -36,7 +36,13 @@ from core.scheduler import (
     track,
 )
 
-from shared.enums import BackupKind, BackupStatus, BackupStorage
+from shared.enums import (
+    AuditAction,
+    AuditEntity,
+    BackupKind,
+    BackupStatus,
+    BackupStorage,
+)
 
 from features.analytics import batch as analytics_batch
 from features.analytics.batch import run_scheduled_risk_batch
@@ -44,7 +50,7 @@ from features.analytics.constants import RISK_BATCH_RUNTIME_BUDGET_MS
 from features.analytics.model import StudentRiskScore
 from features.system import service as system_service
 from features.system.exceptions import BackupFailedException
-from features.system.model import BackupLog
+from features.system.model import AuditLog, BackupLog
 from features.system.service import SystemService, run_scheduled_backup
 
 
@@ -394,6 +400,18 @@ async def test_scheduled_backup_commits_its_log_row(
     assert row is not None
     assert row.status == BackupStatus.COMPLETED.value
 
+    audits = (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all()
+    assert len(audits) == 1
+    assert audits[0].action == AuditAction.CREATE.value
+    assert audits[0].entity_id == backup_id
+    assert audits[0].performed_by is None
+    assert audits[0].new_value is not None
+    assert audits[0].new_value["status"] == BackupStatus.COMPLETED.value
+
 
 async def test_scheduled_backup_skips_without_an_encryption_key(
     settings: Settings,
@@ -426,6 +444,11 @@ async def test_scheduled_backup_skips_without_an_encryption_key(
     await test_db_session.commit()
     rows = (await test_db_session.scalars(select(BackupLog))).all()
     assert rows == []
+    assert (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all() == []
 
 
 async def test_scheduled_backup_defers_to_a_running_backup(
@@ -468,6 +491,27 @@ async def test_scheduled_backup_swallows_a_pipeline_failure(
     assert backup_id is None
     assert "Scheduled backup failed" in caplog.text
     assert scheduled_job_running(JOB_BACKUP) is False
+
+    rows = (await test_db_session.scalars(select(BackupLog))).all()
+    assert len(rows) == 1
+    failed = rows[0]
+    assert failed.status == BackupStatus.FAILED.value
+    assert failed.finished_at is not None
+    assert "pg_dump missing" in (failed.error or "")
+
+    audits = (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all()
+    assert len(audits) == 1
+    audit = audits[0]
+    assert audit.action == AuditAction.CREATE.value
+    assert audit.entity_id == failed.id
+    assert audit.performed_by is None
+    assert audit.new_value is not None
+    assert audit.new_value["status"] == BackupStatus.FAILED.value
+    assert audit.new_value["error"] == failed.error
 
 
 async def test_scheduled_backup_prunes_under_retention(

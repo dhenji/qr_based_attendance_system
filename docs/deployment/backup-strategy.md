@@ -14,8 +14,9 @@ Key properties:
   encrypted in-process with a versioned, chunked container
   ([§3.4](#34-encryption-container)).
 - Storage: local volume (dev) / S3-compatible (prod) via `BACKUP_STORAGE_TYPE`.
-- Retention: last **30 daily** + **12 monthly** backups.
-- All backups logged in `backup_log` table.
+- Retention: last **30 daily** + **12 monthly** completed backups.
+- All backup runs (completed or failed) are recorded in `backup_log` and
+  audited in `audit_logs` (ADR-100).
 - Encryption key managed via environment variable with key-version tracking.
 
 ---
@@ -60,10 +61,12 @@ BACKUP_EXCLUDE_OTP_CODES=true   # default: false (include everything)
 ### 3.1 Steps
 
 ```
-1. pg_dump -Fc → gzip → AES-256-GCM encrypt (in-process)
-2. Upload to storage backend (local / S3)
-3. Insert record into backup_log
-4. Prune old backups per retention policy
+1. Insert `started` row into backup_log (caller transaction)
+2. pg_dump -Fc → gzip → AES-256-GCM encrypt (in-process)
+3. Upload to storage backend (local / S3)
+4. Mark the row completed and insert its audit_logs row (on failure, remove the
+   pending row and independently commit a failed row plus audit row — ADR-100)
+5. Prune old completed backups per retention policy
 ```
 
 ### 3.2 Detailed Flow
@@ -134,39 +137,57 @@ Trigger (scheduled or manual)
                      │
                      ▼
 ┌──────────────────────────────────────────────────────┐
-│ Step 5: Audit Log                                    │
-│                                                       │
-│   INSERT INTO backup_log (                           │
-│     filename, kind, size_bytes, sha256,              │
-│     storage_backend, encryption_key_version,         │
-│     started_at, finished_at, status                  │
-│   ) VALUES (...)                                     │
-│                                                       │
+│ Step 5: Record Outcome & Audit                       │
+│                                                      │
+│   A `started` row is inserted before Steps 1-4.      │
+│   On success, update it to `completed` with size,    │
+│   sha256, finished_at, then insert audit_logs row:   │
+│     action='create', entity_type='backup',           │
+│     entity_id=backup_log.id                          │
+│                                                      │
 │   kind = 'full' (default) | 'analytics'              │
-│   status = 'started' | 'completed' | 'failed'              │
+│   status = 'started' | 'completed' | 'failed'        │
 └────────────────────┬─────────────────────────────────┘
                      │
                      ▼
 ┌──────────────────────────────────────────────────────┐
 │ Step 6: Retention Prune                              │
-│                                                       │
-│   Delete backups older than:                         │
+│                                                      │
+│   Delete completed backups older than:               │
 │     - 30 days for daily backups                      │
 │     - 12 months for monthly backups                  │
-│                                                       │
+│                                                      │
 │   Monthly backup = first backup of each month        │
 │   (retained for 12 months regardless of daily count) │
-│                                                       │
-│   Prune logic:                                       │
+│                                                      │
+│   Prune logic (completed rows only):                 │
 │     1. Delete all daily backups > 30 days old        │
 │     2. Keep first-of-month backups for 12 months     │
 │     3. Delete monthly backups > 12 months old        │
 │     4. NEVER delete if total remaining < 2           │
-│                                                       │
+│                                                      │
 │   Local: rm files                                    │
 │   S3: delete each blob key (keys are flat)           │
 └──────────────────────────────────────────────────────┘
 ```
+
+A failure after the `started` row is inserted (dump, compression, encryption,
+or upload) commits its `failed` `backup_log` row and an `audit_logs` row
+(`entity_type='backup'`, `action='create'`, same snapshot keys as a completed
+run plus the `error`, truncated to the last 2000 characters) in an independent
+transaction, so request/cron rollback cannot discard them (ADR-100). Manual
+failures attribute the admin (`performed_by=actor_id`); scheduled failures
+leave `performed_by` null. The pending `started` row is removed from the
+caller's transaction. Failed rows are listed by the admin API but rejected on
+download for both local and S3 storage before either backend is read. If
+persisting failure bookkeeping itself fails, that error is logged and the
+original pipeline/storage failure is still raised. A cron run missing
+`BACKUP_ENCRYPTION_KEY` still skips before touching the database and logs
+`CRITICAL`; a manual trigger writes a failed row. On the manual path, pre-run
+rejections (unsupported `BACKUP_STORAGE_TYPE` or a backup already in progress)
+raise before any row is written; the scheduled wrapper also writes no row for
+those cases (it rolls back, logs, and returns `None`). Retention pruning
+considers only completed rows, so durable failed rows remain in `backup_log`.
 
 ### 3.3 Environment Variables
 
@@ -395,7 +416,7 @@ Body: {
 | Backup size delta   | > 50% change from previous day   | Verify data or schema change    |
 | Backup duration     | > 10 minutes for < 1 GB DB       | Investigate I/O or DB locks     |
 | Prune failures      | Any delete error                 | Manual cleanup required         |
-| Encryption failures | Any `backup_failed` row            | Check `backup_log.error`; a missing/invalid key is the usual cause |
+| Backup failures | Any `backup_log` row with `status='failed'` | Check `backup_log.error` and the matching `audit_logs` row; a missing/invalid key is the usual cause. Manual and scheduled failures persist (ADR-100) |
 
 ---
 

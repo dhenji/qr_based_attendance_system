@@ -34,7 +34,7 @@
 | Admin     | Student Enrollment (bulk CSV) | 2                | 2               |
 | Admin     | Face Enrollment               | 3                | 2               |
 | Admin     | Analytics & Reports           | 4                | 3               |
-| Admin     | System Settings & Backup      | 3                | 2               |
+| Admin     | System Settings & Backup      | 3                | 3               |
 | Admin     | Audit Logs                    | 1                | 1               |
 | Professor | Session Creation (locked)     | 3                | 4               |
 | Professor | Session Creation (selector)   | 2                | 2               |
@@ -52,7 +52,7 @@
 | Shared    | Auth / OTP / MFA              | 3                | 2               |
 | Security  | Anti-Spoofing                 | 5                | 5               |
 | Offline   | Sync & Queue                  | 3                | 3               |
-| **Total** |                               | **71**           | **57**          |
+| **Total** |                               | **71**           | **58**          |
 
 ---
 
@@ -140,11 +140,12 @@
 
 | #      | Decision IDs | Case                                   | Preconditions                    | Steps                        | Expected Result                                                                                     |
 | ------ | ------------ | -------------------------------------- | -------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------- |
-| A-BS-1 | D39          | Full database backup                   | No prior backups                 | Click [Backup Now]           | pg_dump custom format runs; encrypted AES-256-GCM; backup_log entry created with sha256, size_bytes |
+| A-BS-1 | D39          | Full database backup                   | No prior backups                 | Click [Backup Now]           | pg_dump custom format runs; encrypted AES-256-GCM; completed backup_log entry and audit row created with sha256, size_bytes |
 | A-BS-2 | D39          | Backup retention prune                 | >30 daily backups exist          | Nightly prune job runs       | Oldest daily backups beyond 30 pruned; monthly retained up to 12                                    |
 | A-BS-3 | D39          | Analytics export                       | Attendance data exists           | Click Analytics Export → CSV | Aggregated CSV downloaded; contains compliance/participation per course                             |
 | A-BS-4 | D38          | Academic structure updates are audited | Admin moves course from Y1 to Y2 | Perform structural change    | Audit log entry records change with admin user, timestamp, before/after                             |
 | A-BS-5 | D42          | No buildings/campuses table            | Inspect DB schema                | Check migration              | No `buildings` or `campuses` table exists; classroom_name + lat/lng used instead                    |
+| A-BS-6 | D39, D47     | Failed backup durability               | Backup pipeline configured to fail | Trigger a manual backup; let a scheduled backup fail | Error returned; failed backup_log row (status failed, error, finished_at) and audit row survive rollback; manual audit has admin actor, cron null; listed row returns 404 backup_not_found on download |
 
 ### 2.9 Audit Logs
 
@@ -387,7 +388,7 @@ Every decision D1–D48 is covered by at least one test case above.
 | D36      | A-AN-5, P-RP-3, S-AH-1                                                                                                                                                                              |
 | D37      | P-RP-1                                                                                                                                                                                              |
 | D38      | A-PM-6, A-BS-4                                                                                                                                                                                      |
-| D39      | A-BS-1, A-BS-2, A-BS-3, SEC-9                                                                                                                                                                       |
+| D39      | A-BS-1, A-BS-2, A-BS-3, A-BS-6, SEC-9                                                                                                                                                               |
 | D40      | A-PM-6 (settings block + deep-link; full nav bar verification: Dashboard/Students/Professors/Programs/Analytics/Audit Logs/Settings)                                                                |
 | D41      | (Technology decision — verified via dependency audit, not functional test)                                                                                                                          |
 | D42      | A-BS-5                                                                                                                                                                                              |
@@ -395,7 +396,7 @@ Every decision D1–D48 is covered by at least one test case above.
 | D44      | A-CM-1a, A-CM-1b, A-CM-7, A-CM-8, A-CM-9, S-SCH-2 (course_offerings; courses as pure templates)                                                                                                   |
 | D45      | A-PA-1, A-PA-2, A-PA-3, P-SS-3, A-AN-3 (course_professors & student_risk_scores keyed by offering_id)                                                                                              |
 | D46      | P-SC-1, P-SC-2, P-SC-4, P-AS-1, P-SS-3 (sessions.professor_id references professors.id)                                                                                                           |
-| D47      | A-BS-1, A-BS-2, A-BS-3, SEC-9 (backup statuses started/completed/failed; finished_at nullable)                                                                                                       |
+| D47      | A-BS-1, A-BS-2, A-BS-3, A-BS-6, SEC-9 (backup statuses started/completed/failed; finished_at nullable)                                                                                              |
 | D48      | A-FE-1, S-SC-8, S-SC-9 (FACE_MATCH_THRESHOLD=0.70 bands the server-computed score; review band 0.65–0.70; face enrollment required to scan; session status active/closed computed DTO-only) |
 
 ---
@@ -409,7 +410,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1210 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1215 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |

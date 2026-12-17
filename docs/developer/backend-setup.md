@@ -87,7 +87,7 @@ cd backend
 python -m pytest src/tests/ -v
 ```
 
-The suite holds **1210 cases across 97 files** (366 sync + 788 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required, and it sets `DEBUG`/`JWT_SECRET`/`INSTITUTION_TIMEZONE` before `core.config` is imported, so pytest needs no env prefix. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
+The suite holds **1215 cases across 97 files** (366 sync + 792 async test functions, plus parametrized expansions). `src/tests/conftest.py` provides the database and client fixtures, backed by in-memory SQLite by default — no database or Docker is required, and it sets `DEBUG`/`JWT_SECRET`/`INSTITUTION_TIMEZONE` before `core.config` is imported, so pytest needs no env prefix. `pytest`, `pytest-asyncio`, `aiosqlite`, `pytest-cov`, `httpx` and `ruff` are all in `backend/requirements.txt`; pytest config lives in `backend/pytest.ini` (`asyncio_mode = auto` plus the `slow`/`integration` markers), and Ruff config lives in `backend/pyproject.toml`.
 
 Set `TEST_DATABASE_URL` to run the same suite against a real Postgres instead. Create a dedicated test database first — the Compose Postgres only creates `attendance_sys`, and the suite runs `create_all`/`drop_all` per test, so never point `TEST_DATABASE_URL` at `attendance_sys` itself:
 

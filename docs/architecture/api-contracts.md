@@ -763,7 +763,9 @@ are scans.
 
 |                  |                                                                                                          |
 | ---------------- | -------------------------------------------------------------------------------------------------------- |
-| **Response 200** | `{ items: [{ id, filename, kind, size_bytes, storage_backend, started_at, finished_at, status }], ... }` |
+| **Query**        | `?page=1&size=20`                                                                                        |
+| **Response 200** | `{ items: [{ id, filename, kind, size_bytes, storage_backend, started_at, finished_at, status }], total, page, size }` |
+| **Notes**        | Newest first, including `started`, `completed`, and `failed` runs; `finished_at` is null while a run is `started`. Failed rows are durable after request/cron rollback (ADR-100); the stored `error` is not part of this response (read `backup_log.error` or the audit row). |
 
 #### `POST /admin/backups`
 
@@ -773,6 +775,7 @@ Trigger a full backup.
 | ---------------- | --------------------------------- |
 | **Response 202** | `{ backup_id, status: "started" }` |
 | **Errors**       | 503 `storage_unconfigured` · 409 `backup_in_progress` · 500 `backup_failed` |
+| **Notes**        | A failure after the `started` row is inserted (pipeline, encryption, or upload) still returns its 500/503 error, and its `failed` `backup_log` row plus `audit_logs` row (`create` on `backup`, `performed_by` = acting admin) are committed in an independent transaction; the pending `started` row is removed from the request session. Pre-run rejections (unsupported `BACKUP_STORAGE_TYPE`, or a backup already in progress) write no row (ADR-100). |
 
 #### `GET /admin/backups/{backup_id}/download`
 
@@ -782,6 +785,7 @@ Download backup file.
 | ---------------- | -------------------- |
 | **Response 200** | Binary file download |
 | **Errors**       | 503 `storage_unconfigured` · 404 `backup_not_found` |
+| **Notes**        | Only `completed` rows are downloadable. A missing id, a `started`/`failed` row, or a completed row whose stored file is gone all return 404 `backup_not_found`; non-completed rows are rejected before local or S3 storage is accessed (ADR-100). |
 
 #### `POST /admin/system/sync/flush`
 

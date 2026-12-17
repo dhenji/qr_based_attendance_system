@@ -35,5 +35,7 @@ FKs use `ondelete=RESTRICT`; deletes need has-records guards (409).
 
 ## Transactions
 
-`_get_db` commits on success / rolls back on exception. Services only `flush()`.
-Lockout bookkeeping is the exception (commits on its own session).
+`_get_db` commits on success / rolls back on exception. Services only `flush()`,
+except durable bookkeeping that must survive the failed caller's rollback
+(lockout ADR-064, attendance attempt counters ADR-093, failed-backup bookkeeping
+ADR-100), which commits on its own session.

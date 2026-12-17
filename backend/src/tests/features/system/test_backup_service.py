@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import Settings
 
-from shared.enums import BackupStatus
+from shared.enums import AuditAction, AuditEntity, BackupStatus
 from shared.storage import StorageUnconfiguredException
 
 from features.system import service as system_service
@@ -23,9 +23,10 @@ from features.system.constants import WORK_DUMP_NAME, WORK_GZ_NAME
 from features.system.exceptions import (
     BackupFailedException,
     BackupInProgressException,
+    BackupNotFoundException,
     BackupStorageUnconfiguredException,
 )
-from features.system.model import BackupLog
+from features.system.model import AuditLog, BackupLog
 from features.system.service import (
     SystemService,
     build_backup_filename,
@@ -209,6 +210,16 @@ async def test_run_backup_writes_completed_row_and_files(
 
     stored = (await test_db_session.scalars(select(BackupLog))).all()
     assert len(stored) == 1
+    audits = (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all()
+    assert len(audits) == 1
+    assert audits[0].action == AuditAction.CREATE.value
+    assert audits[0].entity_id == row.id
+    assert audits[0].new_value is not None
+    assert audits[0].new_value["status"] == BackupStatus.COMPLETED.value
 
 
 async def test_run_backup_marks_failed_row_on_pipeline_error(
@@ -223,14 +234,101 @@ async def test_run_backup_marks_failed_row_on_pipeline_error(
         raise BackupFailedException("pg_dump exited 1")
 
     monkeypatch.setattr(SystemService, "_run_pipeline", _boom)
-    with pytest.raises(BackupFailedException):
+    with pytest.raises(BackupFailedException, match="pg_dump exited 1"):
         await SystemService(test_db_session, cfg).run_backup()
 
+    # The caller's transaction rolls back on the raised failure; the failed
+    # row and its audit row must already be durable in their own transaction.
+    await test_db_session.rollback()
+    rows = (await test_db_session.scalars(select(BackupLog))).all()
+    assert len(rows) == 1
+    failed = rows[0]
+    assert failed.status == BackupStatus.FAILED.value
+    assert failed.finished_at is not None
+    assert failed.size_bytes == 0
+    assert failed.sha256 == ""
+    assert failed.storage_backend == "local"
+    assert failed.encryption_key_version == int(cfg.backup_encryption_key_version)
+    assert "pg_dump exited 1" in (failed.error or "")
+
+    audits = (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all()
+    assert len(audits) == 1
+    audit = audits[0]
+    assert audit.action == AuditAction.CREATE.value
+    assert audit.entity_id == failed.id
+    assert audit.performed_by is None
+    assert audit.new_value is not None
+    assert audit.new_value["status"] == BackupStatus.FAILED.value
+    assert audit.new_value["error"] == failed.error
+    assert audit.new_value["sha256"] == ""
+
+
+async def test_failed_backup_caller_commit_leaves_only_the_durable_failed_row(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _local_settings(settings, tmp_path)
+
+    async def _boom(self: SystemService, *, tmp_enc: Path) -> None:
+        raise BackupFailedException("pg_dump exited 1")
+
+    monkeypatch.setattr(SystemService, "_run_pipeline", _boom)
+    with pytest.raises(BackupFailedException, match="pg_dump exited 1"):
+        await SystemService(test_db_session, cfg).run_backup()
+
+    # A caller that catches the exception and commits must not persist the
+    # pending `started` row alongside the independently committed failed row.
+    await test_db_session.commit()
     rows = (await test_db_session.scalars(select(BackupLog))).all()
     assert len(rows) == 1
     assert rows[0].status == BackupStatus.FAILED.value
-    assert rows[0].finished_at is not None
-    assert "pg_dump" in (rows[0].error or "")
+    assert "pg_dump exited 1" in (rows[0].error or "")
+
+    audits = (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all()
+    assert len(audits) == 1
+    assert audits[0].entity_id == rows[0].id
+
+
+async def test_failed_backup_bookkeeping_error_does_not_mask_pipeline_failure(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cfg = _local_settings(settings, tmp_path)
+
+    async def _boom(self: SystemService, *, tmp_enc: Path) -> None:
+        raise BackupFailedException("pg_dump exited 1")
+
+    async def _bookkeeping_boom(self: SystemService, **kwargs: Any) -> None:
+        raise RuntimeError("failed row could not be written")
+
+    monkeypatch.setattr(SystemService, "_run_pipeline", _boom)
+    monkeypatch.setattr(SystemService, "_persist_failed_backup", _bookkeeping_boom)
+    with caplog.at_level("ERROR", logger="features.system.service"):
+        with pytest.raises(BackupFailedException, match="pg_dump exited 1"):
+            await SystemService(test_db_session, cfg).run_backup()
+
+    assert "Could not persist failed backup row" in caplog.text
+    assert "failed row could not be written" in caplog.text
+    await test_db_session.rollback()
+    assert (await test_db_session.scalars(select(BackupLog))).all() == []
+    assert (
+        await test_db_session.scalars(
+            select(AuditLog).where(AuditLog.entity_type == AuditEntity.BACKUP.value)
+        )
+    ).all() == []
 
 
 async def test_run_backup_without_key_is_storage_unconfigured(
@@ -242,9 +340,11 @@ async def test_run_backup_without_key_is_storage_unconfigured(
     with pytest.raises(BackupStorageUnconfiguredException):
         await SystemService(test_db_session, cfg).run_backup()
 
+    await test_db_session.rollback()
     rows = (await test_db_session.scalars(select(BackupLog))).all()
     assert len(rows) == 1
     assert rows[0].status == BackupStatus.FAILED.value
+    assert "BACKUP_ENCRYPTION_KEY is not set" in (rows[0].error or "")
 
 
 async def test_run_backup_refuses_concurrent_run(
@@ -397,9 +497,41 @@ async def test_run_backup_s3_without_boto3_is_failed(
     with pytest.raises(StorageUnconfiguredException):
         await SystemService(test_db_session, cfg).run_backup()
 
+    await test_db_session.rollback()
     rows = (await test_db_session.scalars(select(BackupLog))).all()
     assert len(rows) == 1
     assert rows[0].status == BackupStatus.FAILED.value
+    assert rows[0].storage_backend == "s3"
+
+
+async def test_read_backup_bytes_rejects_failed_s3_row_without_reading_storage(
+    test_db_session: AsyncSession,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _s3_settings(settings)
+    now = datetime.now(timezone.utc)
+    failed = BackupLog(
+        filename="backup_20261217_030000.sql.gz.enc",
+        kind="full",
+        size_bytes=0,
+        sha256="",
+        storage_backend="s3",
+        encryption_key_version=1,
+        started_at=now,
+        finished_at=now,
+        status=BackupStatus.FAILED.value,
+        error="upload failed",
+    )
+    test_db_session.add(failed)
+    await test_db_session.flush()
+
+    async def _unexpected(self: SystemService, **kwargs: Any) -> bytes:
+        raise AssertionError("failed backups must not be read from storage")
+
+    monkeypatch.setattr(SystemService, "_read_s3_bytes", _unexpected)
+    with pytest.raises(BackupNotFoundException):
+        await SystemService(test_db_session, cfg).read_backup_bytes(failed.id)
 
 
 async def test_prune_retention_s3_deletes_object(

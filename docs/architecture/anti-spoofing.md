@@ -64,7 +64,7 @@ Last verified against commit: see `git rev-parse HEAD`.
 
 ## Dependency direction
 
-- Routers depend on service deps; services only `flush()`.
+- Routers depend on service deps; services only `flush()` (durable bookkeeping exceptions: ADR-064, ADR-093, ADR-100).
 - Face enrollment quality gates run server-side via
   `shared/face_quality.py::assess_image_bytes`; content type is not trusted
   (`face_enrollment/service.py:41`).
@@ -292,8 +292,10 @@ student → not enrolled.
 
 ## Transactions
 
-Services only `flush()`; `_get_db` commits/rolls back. Audit rows are
-flush-only and roll back with the mutation.
+Services only `flush()`; `_get_db` commits/rolls back (durable bookkeeping exceptions:
+ADR-064, ADR-093, ADR-100). Audit rows are flush-only and roll back with the
+mutation in the caller transaction; failed-backup bookkeeping commits its audit
+row in the independent failed-backup transaction.
 
 ## SQLite shims (tests)
 

@@ -56,7 +56,7 @@ Last verified against commit: see `git rev-parse HEAD`.
 
 ## Dependency direction
 
-- Router depends on `AnalyticsServiceDep`; services only `flush()`.
+- Router depends on `AnalyticsServiceDep`; services only `flush()` (durable bookkeeping exceptions: ADR-064, ADR-093, ADR-100).
 - All analytics reads derive scope from `_offerings_stmt`
   (`analytics/service.py:68`); course options use the same predicate so the
   picker can never offer a course with no in-scope offering (ADR-085).
@@ -176,7 +176,7 @@ by `require_role(UserRole.ADMIN)` (admin + super_admin).
 
 ## Transactions
 
-Services only `flush()`; `_get_db` commits/rolls back.
+Services only `flush()` (durable bookkeeping exceptions: ADR-064, ADR-093, ADR-100); `_get_db` commits/rolls back.
 
 ---
 
