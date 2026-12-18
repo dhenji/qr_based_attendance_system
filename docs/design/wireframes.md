@@ -519,6 +519,13 @@ Four-step flow. Each step advances after verification.
 > server generates the live embedding from the submitted image and compares it
 > with the stored enrollment. There is no offline local compare (D30 is design
 > only). See [face-enrollment.md](../architecture/face-enrollment.md) §4.2.
+>
+> **As-built offline queue:** the queued result overlay is headed
+> "Evidence saved" with "You are offline. The scan will verify automatically
+> after sync." and a **Done** button; the scan-page banner reads "You are
+> offline · Records will sync when connected." with `N pending`, and queued
+> scan payloads are encrypted at rest in IndexedDB (`attendance_queue`,
+> `{ v: 1, iv, ciphertext }`, T13/ADR-102).
 
 #### 2.2e Result — `/student/scan/step/5` (design route, not shipped)
 
@@ -572,6 +579,13 @@ Four-step flow. Each step advances after verification.
 > Offline scans store device `scanned_at`; on sync the server validates
 > against the session window. Expired offline scans → rejected with
 > reason `session_expired` (D16).
+>
+> **As-built result overlays:** the queued variant is headed "Evidence saved"
+> and says "You are offline. The scan will verify automatically after sync."
+> (Done). The failure overlay offers **Try Again** (or **Go to Dashboard** /
+> **View History** / **Back** for duplicate and attempt-limit stops); excuse
+> requests are submitted from an `absent`/`late`/`rejected` row on Attendance
+> History, not from the failure overlay.
 
 ### 2.3 Permission Prompt (Modal)
 
@@ -1806,10 +1820,14 @@ Partial failure:
 
 ```
 
-> **Offline banner** (D16/D30): shows "N awaiting verification (face)"
-> when offline scans include face-liveness evidence pending server-side
-> verification. Expired-window offline scans are rejected on sync with
-> reason `session_expired`.
+> **Offline banner** (D16/D30): the historical mock above shows "N awaiting
+> verification (face)". The shipped scan-page banner shows "You are offline ·
+> Records will sync when connected." plus `N pending`, or "Back online ·
+> Syncing queued records." with **Retry now** / **Syncing…** once connectivity
+> returns. Attendance History has the **Pending sync (N)** card (device-only
+> note, Queued/Rejected rows, Retry/Discard on rejected or unreadable rows).
+> Expired-window offline scans are rejected on sync with reason
+> `session_expired`. Queued payloads are encrypted at rest (T13/ADR-102).
 
 ---
 
@@ -1930,7 +1948,7 @@ Partial failure:
 - **All screens** are mobile-responsive: sidebar collapses to bottom tab bar on small screens
 - **Permission prompts** (camera + GPS) appear before first scanner use (incorporated into 2.2a)
 - **Face liveness** is a fixed six-prompt sequence (blink → turn left → center → turn right → center) in the shipped UI; the evidence contract carries the three core signals (blink, left, right). MediaPipe FaceLandmarker runs WASM client-side; EAR + PnP are graded server-side (D31).
-- **Offline banner** appears on all authenticated screens when connection is lost; shows "N awaiting verification (face)" when offline scans include face evidence (D16/D30)
+- **Offline banner** appears on the scan page while offline ("You are offline · Records will sync when connected." with `N pending`) and switches to "Back online · Syncing queued records." with Retry now when connected; Attendance History shows the **Pending sync (N)** card; queued payloads are encrypted at rest (T13/ADR-102, D16/D30)
 - **Prof/Admin profile & settings** are read-only (D32); student profile also read-only (D32)
 - **CRUD screens** (students, professors) follow the same create/edit/list pattern
 - **Program Management** (4.5a–d) replaces flat Course Management; hierarchical: Programs → Year Levels → Courses

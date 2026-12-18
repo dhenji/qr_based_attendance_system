@@ -50,7 +50,12 @@ flush/retry/discard, the success auto-dismiss timer, and navigation.
 ## Sync queue
 
 - `frontend/src/lib/features/sync/service.ts` — IndexedDB `attendance_queue`;
-  `enqueue`, `flushQueue`, `getPendingCount`, `getRejected`, `retryDelayMs`.
+  `enqueue`, `flushQueue`, `getPendingCount`, `getRejected`, `retryDelayMs`;
+  queue payloads are stored as AES-256-GCM envelopes (`sync/queueCrypto.ts`,
+  T13/ADR-102), with legacy plaintext rows migrated on read/update.
+- `frontend/src/lib/features/sync/db.ts` + `deviceCrypto.ts` — shared
+  IndexedDB stores and the non-extractable device key/crypto helpers (also used
+  by the face cache).
 - `frontend/src/lib/features/sync/outbox.svelte.ts` —
   `createOutboxController()` is the page's reactive view of that queue:
   `pendingCount`, `rejectedItems`, `flushing`, plus `refresh`, `flushNow`,

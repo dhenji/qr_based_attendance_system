@@ -112,7 +112,7 @@ Daily-computed heuristic risk level (`low`|`medium`|`high`) per student per offe
 
 ### Sync Queue
 
-Offline-first queue in `sync_queue` table. Client writes pending attendance records (with `record_data` JSON including `scanned_at`, evidence bundle) when offline. Background sync retries with exponential backoff. Server validates `scanned_at` against session window (D16).
+The browser's offline outbox lives in the IndexedDB `attendance_queue` store (`frontend/src/lib/features/sync/service.ts`), not the server `sync_queue` table. Queued scan payloads are AES-256-GCM encrypted at rest under the device key (T13, ADR-102); only retry/display metadata stays plaintext. Background sync replays with exponential backoff, and the server validates `scanned_at` against the session window (D16). The backend `sync_queue` table records replay/reconciliation rows drained by `POST /admin/system/sync/flush` (`SystemService.flush_sync_queue`), not the client's pending outbox.
 
 ### Claim-Based Registration
 

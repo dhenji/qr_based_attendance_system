@@ -2742,3 +2742,71 @@
   evidence on a key/configuration outage and would let a malformed row force a
   student to retake biometrics; 503 operational error preserves the data and
   surfaces the issue to operators.
+
+### ADR-102: Offline Queue Payloads Encrypted at Rest (AES-256-GCM)
+
+- **Decision (T13):** `attendance_queue` scan payloads are encrypted at rest in
+  IndexedDB with AES-256-GCM under the existing device-generated,
+  non-extractable key (`face_keys`, record id `face-device-key`). Each row keeps
+  a versioned envelope `{ v: 1, iv, ciphertext }` with a fresh 12-byte random IV
+  per write; AAD is `attendly:queue:v1:<type>:<id>`, binding ciphertext to the
+  row id and type so it cannot be transplanted between queue rows. Only
+  retry/display metadata stays plaintext: `id`, `type`, `status`, `createdAt`,
+  `updatedAt`, `attempts`, `maxAttempts`, and `lastError`. The encrypted JSON
+  payload carries session id/code, student number, GPS, liveness evidence
+  (including any embedded frame/landmarks), optional live face embedding/image,
+  `scannedAt`, and the optional idempotency key.
+- **Date:** 2026-12-18
+- **Status:** Accepted
+- **Context:** Issue #526 / security-model T13 identified the offline queue as
+  the remaining plaintext biometric store on the client: `enqueue` wrote the
+  whole `QueuedScan` row, including the captured face image and liveness
+  evidence, directly to IndexedDB. Pending rows can remain indefinitely while
+  offline and rejected rows keep their payload until manually discarded; the
+  seven-day retention only prunes synced rows. Cached `face_embeddings` and
+  server rows were already encrypted (ADR-101), while the queue relied solely
+  on origin-scoped storage and XSS mitigations.
+- **Consequences:**
+  - **Shared modules:** IndexedDB plumbing lives in `features/sync/db.ts`
+    (including atomic `idbAdd`), shared device-key/WebCrypto helpers in
+    `features/sync/deviceCrypto.ts`, and the queue envelope codec in
+    `features/sync/queueCrypto.ts`. `features/student/face.svelte.ts` uses the
+    same modules without changing the existing `face-device-key` record or face
+    cache `{ iv, ciphertext }` format.
+  - **No plaintext fallback:** `queue.enqueue` encrypts before writing; an
+    unavailable key/WebCrypto or encryption failure rejects the enqueue and
+    writes no row. The mock/no-IndexedDB memory fallback still encrypts with an
+    in-memory device key, so there is no plaintext storage path.
+  - **Fail closed on unreadable data:** decryption failures (wrong/missing key,
+    tampering, AAD mismatch, unsupported/malformed envelope) never overwrite or
+    delete the stored ciphertext. The row becomes `rejected` with
+    `queue_decryption_failed` or `queue_crypto_unavailable`; UI surfaces a
+    placeholder payload (`Queued scan`) with clear mapped copy and Retry/Discard
+    actions. Legacy plaintext rows remain readable and migrate to the encrypted
+    envelope on decode or update; if migration encryption fails, the row is left
+    untouched and never rewritten as plaintext.
+  - **Metadata-only operations:** pending counts, orphan recovery, status and
+    attempt updates, duplicate checks only as needed, and synced-row pruning
+    operate on raw stored rows and preserve envelopes without decrypting large
+    face images. Drain decrypts only `pending` rows before replay and passes the
+    original payload fields plus idempotency key unchanged; retry/backoff,
+    max-attempt, terminal-rejection, and cross-tab drain behavior are unchanged.
+  - **Cross-tab key safety:** key lookups are single-flighted per tab, key
+    creation is serialized with Web Locks when available, and IndexedDB `add()`
+    makes the persistent write atomic (a `ConstraintError` re-reads the winning
+    record). A corrupt key record fails closed rather than replacing the key.
+  - **No schema/backend change:** the `attendance_queue` key path, `attendly`
+    database version 2, and `face_keys` store stay unchanged; no backend, API,
+    or Alembic changes are needed.
+- **Alternatives considered:**
+  (1) *Encrypt only selected payload fields.* Rejected: metadata such as
+  student/session identifiers and timestamps would still leak, and nested
+  liveness evidence includes face landmarks and an optional `faceImage`.
+  (2) *Introduce a new key/store or change the face-cache blob format.* Rejected:
+  it would strand existing cached embeddings and duplicate key management; the
+  shared key record and WebCrypto helpers preserve compatibility.
+  (3) *Delete or reject-and-drop undecryptable rows.* Rejected: it destroys
+  evidence on a temporary key/configuration outage and violates the fail-closed
+  preservation contract; retry/discard remains a manual user action.
+  (4) *Fall back to plaintext when WebCrypto is unavailable.* Rejected: it
+  silently reintroduces T13; failing the enqueue is explicit and safe.
