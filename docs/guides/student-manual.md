@@ -178,7 +178,7 @@ The server repeats the geofence check on submit.
 
 ### Stage 5: Result
 
-[FIG: Success overlay (PRESENT/LATE + time), failure overlay with reason + [Try Again]/[Request Excuse], offline queued variant]
+[FIG: Success overlay (PRESENT/LATE + time), failure overlay with reason + [Try Again], offline queued "Evidence saved" variant]
 
 Once location and liveness are captured, the app submits the scan. The server
 repeats the geofence and liveness checks, matches your face, and decides the
@@ -207,14 +207,17 @@ status.
   - `stub_embedding` — your face enrollment needs to be updated; contact an administrator to re-enroll
   - `face_embedding_unavailable` — face verification is temporarily unavailable; your enrollment is safe, so try again later or contact an administrator (do not re-enroll)
 - A scan whose `status` is `rejected` shows "This attendance was submitted outside the permitted time window. Check the attendance schedule with your professor."
-- **[Try Again]** — restart from Stage 1
-- **[Request Excuse]** — opens the excuse request form (for `absent`/`rejected` paths)
+- **[Try Again]** — restart the scan flow where applicable (the failure overlay may instead offer **Go to Dashboard**, **View History**, or **Back** for duplicate/attempt-limit precheck failures)
+- **[Request Excuse]** is available on **Attendance History** rows with status `absent`, `late`, or `rejected` ([Section 5.4](#54-row-actions))
 
 #### ⏳ Offline Queued
 
-- "Saved Offline" message with pending count
-- Records sync when you regain connectivity
-- The server re-validates the record on sync; it can still be rejected
+- The overlay is titled **"Evidence saved"** and says "You are offline. The scan will verify automatically after sync."; select **Done** to return to the scan entry step
+- Pending work appears as **`N pending`** on the scan-page offline banner and in the **Pending sync (N)** card on **Attendance History** (device-only scans are not attendance records yet)
+- Records sync when you regain connectivity; the server re-validates the record on sync, so it can still be rejected (for example `session_expired`)
+- A queued scan rejected on this device stays in the device queue with its mapped reason and **Retry** / **Discard** actions; if decryption fails (`queue_decryption_failed` / `queue_crypto_unavailable`) the stored ciphertext is preserved rather than overwritten
+- If a new scan cannot be saved securely (`queue_encryption_failed` / `queue_crypto_unavailable`), the app shows that reason and does not fall back to storing the payload as plaintext; use an HTTPS connection with available device storage and try again
+- Queued scan payloads are encrypted at rest in IndexedDB (`attendance_queue`) using AES-256-GCM and the device key; only retry/display metadata stays readable on the device
 
 ---
 
@@ -230,29 +233,34 @@ drops. It does **not** perform face-embedding matching on the device.
 2. The student-ID precheck is a server call, so it is skipped offline. Your
    identity is still resolved from the signed-in token when the scan syncs
 3. Complete the location check and the liveness challenge; if the final upload cannot
-   reach the server, the evidence is queued locally in the `sync_queue`
+   reach the server, the evidence is queued locally in the IndexedDB
+   `attendance_queue` store. The scan payload is encrypted at rest
+   (`{ v: 1, iv, ciphertext }`, AES-256-GCM under the device key, fresh IV per
+   write, bound to the row id/type), so a queued payload is not stored as
+   plaintext; only retry/display metadata (status, attempts, timestamps,
+   last error) stays readable locally
 4. On reconnection, background sync replays the queue. The server re-checks the
    session window, geofence, liveness evidence, enrollment, and duplicate
 
 ### 4.2 Offline Sync Status Banner
 
-[FIG: Floating banner showing offline/syncing/partial-failure states]
+[FIG: Scan-page offline banner with `N pending` count and Retry now button, queued receipt, and Attendance History "Pending sync (N)" card]
 
-| Banner                               | Meaning                                                           |
-| ------------------------------------ | ----------------------------------------------------------------- |
-| ✅ Synced — All caught up!           | Auto-dismisses after brief sync                                   |
-| ⚠ You are offline                    | Persistent while offline; shows pending count                     |
-| 🔄 Syncing… N of M                   | Progress indicator                                                |
-| ⚠ 1 record rejected: session_expired | Partial failure — expired-window scan rejected                    |
-| 👁 N awaiting verification (face)     | Offline scans with liveness evidence pending server re-validation |
+| What you see                                           | Meaning                                                                                                                       |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| ⚠ You are offline · Records will sync when connected.  | Persistent scan-page banner while offline; shows `N pending` when queued scans exist                                          |
+| 🔄 Back online · Syncing queued records.               | Shown on the scan page once connectivity returns while queued scans exist; offers **Retry now** (or **Syncing…** while running) |
+| **Pending sync (N)** card (`Attendance History`)       | Lists device-only queued scans as `Queued` or `Rejected`, with attempt count/next retry for pending rows; **Sync now** is disabled offline |
+| Rejected queue row `<sessionCode> · <reason>`          | A scan rejected on this device (including `queue_decryption_failed` / `queue_crypto_unavailable`); offers **Retry** and **Discard** without overwriting the stored ciphertext |
 
-> **Expired Offline Scans** ([D16](../project/decision-log.md)): If `scanned_at` (device time) > `expires_at`, the server rejects the scan with reason `session_expired`. Offline scans with liveness evidence are tagged "N awaiting verification (face)".
+> **Expired Offline Scans** ([D16](../project/decision-log.md)): If `scanned_at` (device time) > `expires_at`, the server rejects the scan with reason `session_expired`. The synced record then appears in Attendance History and can be excused there if appropriate.
 
 ### 4.3 What to Do If Offline
 
 - If you can reach the liveness stage, continue — the record is queued safely
-- Check the sync banner on the scan page or dashboard for status
-- If a scan is rejected after sync, you'll see the reason and can **[Request Excuse]**
+- Check the scan-page banner or the **Pending sync (N)** card on Attendance History for queue status, retry timing, and rejected device rows
+- If a queued row is rejected, use **Retry** (for temporary failures) or **Discard** (to remove it from this device); if a synced Attendance History row is absent/late/rejected, use **[Request Excuse]** on that row
+- If a queue decryption error appears, do not clear browser storage or re-enroll your face; the app keeps the stored ciphertext intact. Reload and **Retry**, and **Discard** only if you intend to remove that queued scan. If a queue encryption/unavailable error appears when queuing a new scan, use an HTTPS connection with available device storage and try again
 
 ---
 
@@ -445,6 +453,7 @@ Notifications live in the **bell icon** in the student topbar
 | "Face mismatch" in Stage 4       | Server-side match score below 0.70                   | Better lighting / face the camera; ask admin to re-enroll if it persists |
 | "Session expired" after submit   | Scanned after `expires_at`                           | Cannot be undone; submit excuse request if valid reason             |
 | Offline scan rejected            | `scanned_at` > `expires_at`                          | Submit excuse request; check device time is correct                 |
+| Queue decryption/encryption error | Tampered/unreadable queued payload, or secure device storage/WebCrypto unavailable (`queue_decryption_failed` / `queue_encryption_failed` / `queue_crypto_unavailable`) | Reload and **Retry**; use HTTPS with available storage; do not clear site data. **Discard** only the affected queued row if it cannot sync; stored ciphertext is preserved on failure |
 
 ---
 

@@ -328,7 +328,7 @@ Rejection reasons: `duplicate`, `outside_geofence`, `liveness_failed`, `face_mis
 | Charts          | Chart.js (+ date adapter)                          | Analytics dashboards wrapped in reusable Svelte component (D41) |
 | Analytics       | Heuristic thresholds (MVP), scikit-learn (upgrade) | At-risk scoring, compliance/participation metrics               |
 | Auth / Sessions | HMAC-SHA256                                        | Session code generation & verification                          |
-| Encryption      | AES-256-GCM (backup + face embeddings, app-level)  | Backup encryption, face embedding encryption at rest (`FACEENC1`, ADR-101) |
+| Encryption      | AES-256-GCM (backup + face embeddings + offline queue, application-level) | Backup encryption, face embedding encryption at rest (`FACEENC1`, ADR-101), offline queue payload encryption at rest (IndexedDB `{ v: 1, iv, ciphertext }`, T13/ADR-102) |
 | Hosting         | Docker + cloud VPS                                 | Deployment and scaling                                          |
 
 ### 6.2 High-Level Architecture

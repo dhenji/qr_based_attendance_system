@@ -97,18 +97,22 @@ sequenceDiagram
 
     S->>S: Steps 1–4 same as online scan (session code, ID confirmation, location check, liveness)
     S->>S: Local validation passes
-    S->>IDB: INSERT INTO attendance_queue<br>{id: UUID, session_id, session_code, student_number,<br>payload: {gps, liveness_evidence, scanned_at},<br>status: "pending" (client queue state), attempts: 0}
-    IDB-->>S: Stored locally
-    S-->>S: Show "Evidence saved — will verify after sync"
+    S->>S: Encrypt scan payload as {v: 1, iv, ciphertext}<br>AES-256-GCM under device key, AAD = type + row id
+    S->>IDB: INSERT INTO attendance_queue<br>{id: UUID, type: "attendance_scan", payload: envelope,<br>status: "pending" (client queue state), createdAt, updatedAt,<br>attempts: 0, maxAttempts: 25, lastError: null}
+    IDB-->>S: Stored locally (only metadata is plaintext)
+    S-->>S: Show "Evidence saved" overlay ("You are offline. The scan will verify automatically after sync.")
 
-    Note over S,IDB: `student_number` is queued for the confirmation check only;<br>the server re-resolves the student from the sync token.<br>The replay path supplies the same queued scan payload (including the captured face image).
+    Note over S,IDB: Encrypted payload JSON carries session id/code, student_number,<br>gps, liveness_evidence, live face image/embedding, scanned_at, idempotency key.<br>`student_number` is queued for the confirmation check only; the server<br>re-resolves the student from the sync token.
 
     Note over S,DB: Network restored — background sync
 
-    S->>IDB: SELECT * FROM attendance_queue<br>WHERE status = 'pending' (client queue state)<br>ORDER BY created_at ASC
+    S->>IDB: SELECT * FROM attendance_queue<br>WHERE status = 'pending' (client queue state)<br>ORDER BY createdAt ASC
     IDB-->>S: [item1, item2, ...]
 
+    Note over S: Decrypt each payload envelope; legacy plaintext rows<br>migrate to encrypted storage. A decryption failure preserves<br>ciphertext and marks the row rejected (queue_decryption_failed /<br>queue_crypto_unavailable) for manual Retry/Discard.
+
     loop For each pending item
+        S->>S: Decrypt payload envelope (or read migrated legacy row)
         S->>IDB: UPDATE status = 'syncing' (client queue state)
         S->>API: POST /student/attendance/scan<br>+ X-Idempotency-Key: user_id:session_id:item.id
         API->>DB: Check idempotency key (user_id:session_id:key, 15-min TTL)
@@ -300,7 +304,7 @@ All diagrams above reference the target schema in
 | Diagram      | Tables Referenced                                                                    |
 | ------------ | ------------------------------------------------------------------------------------ |
 | Online Scan  | `sessions`, `course_offerings`, `enrollments`, `attendance_records`, `students`    |
-| Offline Sync | `attendance_records` (client persists to IndexedDB `attendance_queue`)        |
+| Offline Sync | `attendance_records` (client persists an encrypted payload envelope to IndexedDB `attendance_queue`) |
 | Excuse       | `excuse_requests` (reviewed_by), `attendance_records` (excused_by)                    |
 | Risk Batch   | `enrollments`, `sessions`, `attendance_records`, `student_risk_scores` (reads `attendance_records.sync_status`) |
 | Backup       | `backup_log`, `audit_logs`, all tables via `pg_dump`                                 |

@@ -18,6 +18,7 @@
 	} from '$lib/features/student/service';
 	import type { ScheduledClass } from '$lib/shared/types';
 	import { flushQueue, queue, retryDelayMs, type QueuedScan } from '$lib/features/sync/service';
+	import { scanErrorMessage } from '$lib/features/liveness/errors';
 	import {
 		ATTACHMENTS_MAX_FILES,
 		uploadAttachments,
@@ -176,7 +177,7 @@ import ConfirmExportDialog from '$lib/components/ConfirmExportDialog.svelte';
 		date: formatDate(item.payload.scannedAt),
 		time: formatTime(item.payload.scannedAt),
 		status: item.status === 'rejected' ? 'rejected' : 'pending',
-		reason: item.lastError,
+		reason: item.lastError ? (scanErrorMessage(item.lastError) ?? item.lastError) : null,
 		attempts: item.attempts,
 		maxAttempts: item.maxAttempts,
 		updatedAt: item.updatedAt

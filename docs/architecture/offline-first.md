@@ -20,47 +20,47 @@ and rejects expired-window submissions.
 
 ## IndexedDB Stores
 
-All client storage uses IndexedDB via a thin wrapper around the raw browser
-API (`sync/service.ts:56-61`) — there is no `idb` dependency. Four object stores:
+All client storage uses IndexedDB through the shared wrapper in
+`frontend/src/lib/features/sync/db.ts` — there is no `idb` dependency. Four
+object stores (database `attendly`, version 2):
 
 ### 1. `attendance_queue`
 
-Stores pending scan submissions.
+Stores pending scan submissions with their payload encrypted at rest (T13,
+ADR-102). Key path: `id`.
 
-| Column              | Type     | Notes                                                        |
-| ------------------- | -------- | ------------------------------------------------------------ |
-| `id`                | UUID     | Auto-generated client ID                                     |
-| `session_id`        | int      | FK to server session                                         |
-| `session_code`      | string   | For display/debug                                            |
-| `student_number`    | string   | Student number from the signed-in profile; confirmation check only |
-| `payload.gps`       | object   | `{lat, lng, accuracy}` nested, not flat columns              |
-| `payload.liveness_evidence` | JSON | blink, head turns, EAR, PnP                            |
-| `payload.live_face_image` | string (optional) | Base64 captured frame; the server generates the live embedding for comparison |
-| `payload.live_face_embedding` | string (optional) | Client-supplied fallback embedding, used only when no image is queued |
-| `payload.scanned_at` | ISO-8601 | **Device timestamp at scan** (validated server-side per D16) |
-| `status`            | enum     | `pending` → `syncing` → `synced` / `rejected` — **client-local queue states** (NOT DB enums; server uses `SyncStatus` = `synced`/`pending`/`failed` and `QueueStatus` = `pending`/`processing`/`done`/`failed`) |
-| `attempts`          | int      | Retry counter, incremented per failure, never reset           |
-| `max_attempts`      | int      | Terminal after N tries (`DEFAULT_MAX_ATTEMPTS = 25`)         |
-| `last_error`        | string   | `error.code` from the failed POST, not the message            |
-| `created_at`        | ISO-8601 | Local enqueue time                                           |
+| Field | Type | Notes |
+| ----- | ---- | ----- |
+| `id` | UUID | Auto-generated client ID; also the default replay idempotency key |
+| `type` | string | `attendance_scan` |
+| `status` | enum | `pending` → `syncing` → `synced` / `rejected` — **client-local queue states** (NOT DB enums; server uses `SyncStatus` = `synced`/`pending`/`failed` and `QueueStatus` = `pending`/`processing`/`done`/`failed`) |
+| `payload` | object | Versioned AES-256-GCM envelope `{ v: 1, iv, ciphertext }`; `iv` is a fresh 12-byte random nonce per write, `ciphertext` is base64 plaintext JSON plus GCM tag, and AAD is `attendly:queue:v1:<type>:<id>`. Encrypted JSON carries `sessionId`, `sessionCode`, `studentNumber`, `gps` (`{ lat, lng, accuracy }` or null), `livenessEvidence`, optional `liveFaceEmbedding`/`liveFaceImage`, `scannedAt`, and optional `idempotencyKey`. |
+| `createdAt` | ISO-8601 | Local enqueue time (plaintext metadata for ordering/pruning) |
+| `updatedAt` | ISO-8601 | Last status/attempt update (plaintext metadata) |
+| `attempts` | int | Retry counter, incremented per transient failure, never reset |
+| `maxAttempts` | int | Terminal after N tries (`DEFAULT_MAX_ATTEMPTS = 25`) |
+| `lastError` | string \| null | `error.code` from the failed POST (or queue crypto code), not the message |
 
 The queue row nests the scan payload under `payload` rather than flattening `gps_lat` /
-`gps_lng` / `gps_accuracy` into top-level columns (`sync/service.ts:24,39`). Retries count
-`attempts` toward `max_attempts` and are **never reset** on a later enqueue — the row's
-history is kept, not cleared.
+`gps_lng` / `gps_accuracy` into top-level columns. The complete scan object is
+JSON-serialized and wrapped by `sync/queueCrypto.ts`; only the retry/display metadata
+above stays plaintext. Retries count `attempts` toward `maxAttempts` and are **never
+reset** on a later enqueue — the row's history is kept, not cleared.
 
 ### 2. `face_embeddings`
 
 Cached face embeddings, encrypted at rest via WebCrypto (AES-GCM) with a device-generated
 non-extractable key. The key itself lives in the fourth store, `face_keys` — it is never
 serialised, so a steal of `face_embeddings` ciphertext alone is not sufficient to decrypt it.
+The same device key encrypts queued scan payloads, but each cache keeps its own format.
 
-| Column       | Type        | Notes                                              |
-| ------------ | ----------- | -------------------------------------------------- |
-| `student_id` | int         | Own embedding                                      |
-| `version`    | int         | Server embedding version                           |
-| `embedding`  | string      | Base64 **ciphertext** (iv + ciphertext), not raw bytes |
-| `fetched_at` | ISO-8601    | Cache freshness                                    |
+| Field        | Type     | Notes |
+| ------------ | -------- | ----- |
+| `student`    | string   | Cache key (account email) |
+| `version`    | int      | Server embedding version |
+| `iv`         | string   | Base64 12-byte AES-GCM IV |
+| `ciphertext` | string   | Base64 AES-GCM ciphertext + tag of the server-returned `FACEEMB1` blob |
+| `fetched_at` | ISO-8601 | Cache freshness |
 
 ### 3. `session_cache`
 
@@ -77,23 +77,39 @@ Read-only snapshots of active session config (for offline display and GPS checks
 
 ### 4. `face_keys`
 
-Stores the single device-generated AES-GCM `CryptoKey` used to encrypt the cached
-`face_embeddings` rows. Non-extractable, persisted via structured clone — no salt, no
-passphrase. The cached copy is for at-rest protection only: the client never decrypts or
-compares it. The server compares the live embedding on submit (and again when an offline
-scan is synced).
+Stores the single device-generated AES-256-GCM `CryptoKey` (record id
+`face-device-key`) shared by `face_embeddings` and `attendance_queue` payloads.
+Non-extractable, persisted via structured clone — no salt, no passphrase. Both
+stores use `sync/deviceCrypto.ts`, so existing `face-device-key` records and
+face-cache ciphertext (`{ iv, ciphertext }`) remain compatible. Key creation is
+single-flighted per tab, serialized with Web Locks when available, and persisted
+with IndexedDB `add()` so concurrent tabs converge on one key (a `ConstraintError`
+re-reads the winning record). A corrupt key record fails closed. The cached face
+copy is for at-rest protection only: the client never decrypts or compares it.
+The server compares the live embedding on submit (and again when an offline scan
+is synced).
 
 ---
 
 ## Storage Security Note
 
-`face_embeddings` rows are encrypted at rest with a device-generated
-non-extractable AES-GCM key (see store 2 above). The `attendance_queue`
-payloads — including captured face images and liveness evidence — are **not**
-encrypted today; they rely on the browser's origin-scoped IndexedDB storage.
-Shared-device and XSS scenarios are covered by the threat model in
-`security-model.md`; encrypting the queue the same way as embeddings is a
-future hardening item.
+`face_embeddings` rows and `attendance_queue` payloads are encrypted at rest with
+the same device-generated non-extractable AES-GCM key (`sync/deviceCrypto.ts`).
+Queue payloads use a versioned envelope (`sync/queueCrypto.ts`): `{ v: 1, iv,
+ciphertext }`, a fresh 12-byte IV per write, and AAD binding `type` + row `id`
+so ciphertext cannot be transplanted between rows. Only retry/display metadata
+stays plaintext.
+
+Encryption/unavailability never falls back to plaintext: enqueue fails before
+writing if the key or WebCrypto is unavailable; decryption failure preserves the
+stored ciphertext, moves the row to `rejected` with `queue_decryption_failed` or
+`queue_crypto_unavailable`, and surfaces clear retry/discard copy. Legacy
+plaintext rows from pre-encryption clients remain readable and are migrated to
+the envelope on decode/update; if migration encryption fails, the row is left
+untouched (never rewritten as plaintext). Metadata-only operations (pending
+count, status updates, orphan recovery, pruning, attempt updates) do not decrypt
+payloads. Shared-device and XSS scenarios remain covered by the threat model in
+`security-model.md`.
 
 ## Sync Algorithm
 
@@ -106,9 +122,9 @@ future hardening item.
 │     → server responds → update queue (synced)        │
 │                                                      │
 │  2. Offline scan path:                               │
-│     scan → validate locally → enqueue to             │
-│     attendance_queue (status: pending)               │
-│     → user sees "queued for sync" badge              │
+│     scan → validate locally → encrypt envelope →     │
+│     enqueue to attendance_queue (status: pending)    │
+│     → user sees "Evidence saved" overlay + N pending │
 │                                                      │
 │  3. Background sync trigger:                         │
 │     a. `navigator.onLine` change event               │
@@ -117,6 +133,9 @@ future hardening item.
 │                                                      │
 │  4. Drain queue:                                     │
 │     for each item (oldest first):                    │
+│       decrypt payload envelope (legacy plaintext     │
+│       rows migrate to encrypted; failures preserve   │
+│       ciphertext and mark the row rejected)          │
 │       set status = syncing (client-only state)       │
 │       POST /student/attendance/scan with X-Idempotency-Key   │
 │       = "user_id:session_id:caller-supplied key" (15-min TTL) │
@@ -176,6 +195,12 @@ future hardening item.
 | `face_not_enrolled`| Student has no face enrollment      | D27 submit |
 | `not_enrolled`     | Student not in course roster        | D27 step 2 |
 | `duplicate_scan`   | Student already scanned for session | D27 step 2 |
+
+Client-side queue crypto failures (`queue_encryption_failed`,
+`queue_decryption_failed`, `queue_crypto_unavailable`) are separate from server
+rejections: they are mapped through `SCAN_ERROR_MESSAGES` for the queue/UI, an
+unreadable stored row is shown as rejected with a placeholder payload
+(`Queued scan`) and manual Retry/Discard, and its ciphertext is preserved.
 
 ### Exponential Backoff
 
@@ -270,8 +295,8 @@ item stays in `rejected` state with `last_error` for user visibility.
 
 **Device encryption key**: generated once per device via `crypto.subtle.generateKey`,
 stored as a non-extractable `CryptoKey` in the `face_keys` IndexedDB store (not
-`crypto.subtle` itself, not a secure enclave, no salt/passphrase). The server
-never sees this key.
+`crypto.subtle` itself, not a secure enclave, no salt/passphrase). The same key
+encrypts offline queue payloads (T13/ADR-102). The server never sees this key.
 
 **Re-enrollment**: When admin re-enrolls a student (3 new photos), `face_embedding_version`
 increments. Next student login triggers pull. Old cached embedding is superseded.
@@ -302,8 +327,10 @@ When scanning offline:
 3. **Liveness** runs client-side (MediaPipe FaceLandmarker WASM, EAR + PnP heuristics).
 4. **Status is tentative**: marked `pending` in queue. Server recomputes on sync.
 
-The student sees: "✅ Evidence saved — will verify after sync" (offline badge variant
-per wireframe 2.2d).
+The student sees the "Evidence saved" overlay with "You are offline. The scan
+will verify automatically after sync." and a **Done** button; the scan-page
+banner shows `N pending`, and Attendance History lists the item in its
+**Pending sync (N)** card.
 
 ---
 
@@ -355,13 +382,13 @@ sequenceDiagram
     S->>S: GPS geofence check (local cache)
     S->>S: Face liveness challenge
     S->>S: No local embedding comparison; the live image waits for server comparison on sync
-    S->>Q: Enqueue {session_id, session_code, student_number, gps, liveness_evidence, live_face_image, scanned_at}
-    Q-->>S: "Evidence saved — will verify after sync"
+    S->>Q: Enqueue encrypted payload envelope {v: 1, iv, ciphertext} + metadata<br>(session/student, GPS, liveness evidence, live face image, scanned_at)
+    Q-->>S: Overlay "Evidence saved" — "You are offline. The scan will verify automatically after sync."
 
     Note over S: Network restored
 
     S->>Q: Drain queue (oldest first)
-    Q->>S: Dequeue item
+    Q->>S: Decrypt payload envelope (legacy plaintext migrates)
 
     S->>API: POST /student/attendance/scan + X-Idempotency-Key
     API->>DB: Check idempotency

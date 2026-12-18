@@ -41,7 +41,10 @@
 
 ## Sync replay
 
-- Client drains `attendance_queue`; POST with `X-Idempotency-Key`; server
+- Client drains `attendance_queue` (decrypting each AES-256-GCM payload envelope
+  under the shared device key; legacy plaintext rows migrate on read, and
+  unreadable rows preserve ciphertext as `rejected` for retry/discard); POST
+  with `X-Idempotency-Key`; server
   `_get_active_session(..., allow_expired=True)` when key present
   (`attendance/service.py:407`).
 - Stale gate: `_maybe_record_sync` queues only when

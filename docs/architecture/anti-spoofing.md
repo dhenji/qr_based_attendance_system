@@ -129,7 +129,10 @@ Last verified against commit: see `git rev-parse HEAD`.
 ## Sync queue
 
 - `frontend/src/lib/features/sync/service.ts` — IndexedDB `attendance_queue`;
-  enqueue, drain, backoff, rejected item handling.
+  enqueue, drain, backoff, rejected item handling. Queue payloads are encrypted
+  at rest (`{ v: 1, iv, ciphertext }`, AES-256-GCM under the non-extractable
+  device key, row id+type AAD; T13/ADR-102); unreadable/tampered rows preserve
+  ciphertext and surface a rejected error for retry/discard.
 - Backoff `min(30s * 2^retry_count, 30 min)`.
 
 ## Error display

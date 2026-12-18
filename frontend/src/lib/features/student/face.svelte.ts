@@ -11,8 +11,9 @@
 //
 // At rest the blob is AES-GCM encrypted under a non-extractable device key
 // persisted as a CryptoKey in IndexedDB (structured-clone safe), generated
-// once per device. Two tabs racing key creation is benign: last write wins
-// and the loser re-pulls on its next login.
+// once per device. Key creation is atomic (`add`), so tabs racing converge on
+// one stored key. The face cache is re-pullable, so a pull failure leaves the
+// last good blob untouched.
 //
 // Client-side embedding *compare* is a separate future slice (D30): the
 // server now holds real encrypted embeddings, but the device cache is still
@@ -21,7 +22,8 @@
 
 import { APIError, get, isMockMode } from '$lib/api/client';
 import type { StudentFaceEmbeddingResponse } from '$lib/api/endpoints';
-import { FACE_STORE, KEY_STORE, idbDelete, idbGet, idbPut } from '$lib/features/sync/service';
+import { FACE_STORE, idbDelete, idbGet, idbPut } from '$lib/features/sync/db';
+import { encryptBlob, getDeviceKey } from '$lib/features/sync/deviceCrypto';
 
 export type FaceCacheState = 'current' | 'updated' | 'absent' | 'unavailable';
 export type FaceCacheResult = { state: FaceCacheState; version: number | null };
@@ -34,43 +36,7 @@ export type FaceCacheRow = {
 	fetched_at: string;
 };
 
-const DEVICE_KEY_ID = 'face-device-key';
-
 export const faceCacheState = $state<FaceCacheResult>({ state: 'unavailable', version: null });
-
-const toBase64 = (bytes: Uint8Array): string => {
-	let text = '';
-	for (let index = 0; index < bytes.length; index += 0x8000) {
-		text += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-	}
-	return btoa(text);
-};
-
-const getDeviceKey = async (): Promise<CryptoKey> => {
-	const existing = await idbGet<{ id: string; key: CryptoKey }>(KEY_STORE, DEVICE_KEY_ID).catch(
-		() => undefined
-	);
-	if (existing) return existing.key;
-	const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
-		'encrypt',
-		'decrypt'
-	]);
-	await idbPut(KEY_STORE, { id: DEVICE_KEY_ID, key });
-	return key;
-};
-
-const encryptBlob = async (
-	key: CryptoKey,
-	base64: string
-): Promise<{ iv: string; ciphertext: string }> => {
-	const iv = crypto.getRandomValues(new Uint8Array(12));
-	const ciphertext = await crypto.subtle.encrypt(
-		{ name: 'AES-GCM', iv },
-		key,
-		new TextEncoder().encode(base64)
-	);
-	return { iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(ciphertext)) };
-};
 
 const readCachedVersion = async (student: string): Promise<number> => {
 	const row = await idbGet<FaceCacheRow>(FACE_STORE, student).catch(() => undefined);
