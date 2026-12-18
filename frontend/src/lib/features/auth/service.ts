@@ -22,6 +22,7 @@ import type {
 	OtpVerifyRequest,
 	OtpPurpose,
 	RegisterRequest,
+	TokenPairResponse,
 	TokenResponse,
 } from '$lib/shared/types';
 import {
@@ -185,11 +186,12 @@ export const verifyMfa = async (code: string, preauthToken?: string | null): Pro
 export const setupMfa = async (): Promise<MfaSetupResponse> =>
 	post<MfaSetupResponse>('authMfaSetup');
 
-// The only path back to `mfa_enabled = False`. Password-verified, and it stamps
-// `used_at` on every unconsumed backup code so none survives the disable.
-export const disableMfa = async (password: string): Promise<void> => {
+// The only path back to `mfa_enabled = False`. Password-verified, stamps
+// `used_at` on every unconsumed backup code, and returns a replacement token
+// pair because the server revokes the old pair with a token-version bump.
+export const disableMfa = async (password: string): Promise<TokenPairResponse> => {
 	const body: MfaDisableRequest = { password };
-	await post<void>('authMfaDisable', body);
+	return post<TokenPairResponse>('authMfaDisable', body);
 };
 
 // Regenerating invalidates the whole previous batch (each outstanding code is

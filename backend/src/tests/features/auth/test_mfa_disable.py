@@ -3,12 +3,11 @@
 `POST /auth/mfa/disable` is the only path in the codebase that sets
 `mfa_enabled` back to False -- `verify_mfa` is the only writer that sets it
 True -- so before it existed an account that enabled MFA could never turn it
-off again. These tests pin all four effects the contract names
-(api-contracts.md: "verifies the current password, sets mfa_enabled=false,
-clears the TOTP secret, and invalidates all unconsumed backup codes"), and
-specifically that the codes die with it: leaving ten working codes behind on an
-account that no longer challenges for a code would be worse than not having
-disabled anything.
+off again. These tests pin the password/MFA/backup-code effects and the
+replacement-token contract: old access and refresh tokens are revoked, while
+the pair returned to the password-verified caller works immediately. Backup
+codes die with MFA: leaving working codes behind on an account that no longer
+challenges for one would be worse than not having disabled anything.
 
 HTTP-level through `api_client`, like `test_login_lockout.py`. The service is
 not driven directly because the interesting behaviour includes the route's
@@ -24,7 +23,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.security import hash_otp, hash_password
+from core.config import Settings
+from core.security import create_refresh_token, hash_otp, hash_password
 
 from shared.enums import AuditAction, AuditEntity, OtpPurpose
 
@@ -142,7 +142,9 @@ async def test_disable_clears_flag_secret_and_codes(
 
     response = await _disable(api_client, await auth_headers(user), PASSWORD)
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+    assert response.json()["refresh_token"]
 
     reloaded = await _reload(test_db_session, user)
     assert reloaded.mfa_enabled is False
@@ -158,6 +160,47 @@ async def test_disable_clears_flag_secret_and_codes(
     assert spent.used_at is not None
 
 
+async def test_disable_revokes_old_pair_and_returns_a_live_replacement(
+    api_client: Any,
+    auth_headers: Any,
+    factories: Factories,
+    settings: Settings,
+) -> None:
+    user = await _user(factories)
+    await factories.db.commit()
+    old_version = user.token_version or 0
+    old_headers = await auth_headers(user)
+    old_refresh_token = create_refresh_token(
+        user.id, settings, token_version=old_version
+    )
+
+    disabled = await _disable(api_client, old_headers, PASSWORD)
+
+    assert disabled.status_code == 200, disabled.text
+    tokens = disabled.json()
+    assert tokens["access_token"]
+    assert tokens["refresh_token"]
+    new_headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    # The pair used to authorize the disable request is invalidated.
+    stale_access = await api_client.get("/api/auth/me", headers=old_headers)
+    assert stale_access.status_code == 401, stale_access.text
+    stale_refresh = await api_client.post(
+        "/api/auth/refresh", json={"refresh_token": old_refresh_token}
+    )
+    assert stale_refresh.status_code == 400, stale_refresh.text
+
+    # The replacement pair is accepted immediately at the committed version.
+    current = await api_client.get("/api/auth/me", headers=new_headers)
+    assert current.status_code == 200, current.text
+    assert current.json()["mfa_enabled"] is False
+    refreshed = await api_client.post(
+        "/api/auth/refresh", json={"refresh_token": tokens["refresh_token"]}
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["access_token"]
+
+
 async def test_disable_is_audited(
     api_client: Any,
     auth_headers: Any,
@@ -168,7 +211,7 @@ async def test_disable_is_audited(
     await test_db_session.commit()
 
     response = await _disable(api_client, await auth_headers(user), PASSWORD)
-    assert response.status_code == 204
+    assert response.status_code == 200
 
     rows = await _audit_rows(test_db_session, user)
     assert len(rows) == 1
@@ -266,7 +309,7 @@ async def test_login_no_longer_challenges_after_disable(
 
     assert (
         await _disable(api_client, await auth_headers(user), PASSWORD)
-    ).status_code == 204
+    ).status_code == 200
 
     after = await api_client.post(
         "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}

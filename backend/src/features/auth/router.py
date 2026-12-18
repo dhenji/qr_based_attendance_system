@@ -304,19 +304,19 @@ async def mfa_verify(
 
 @router.post(
     "/mfa/disable",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Disable MFA (password required; clears the secret and backup codes)",
+    response_model=TokenResponse,
+    summary="Disable MFA and rotate the session (password required)",
 )
 async def mfa_disable(
     payload: MFADisableRequest,
     current_user: CurrentUserDep,
     service: AuthServiceDep,
-) -> None:
+) -> TokenResponse:
     # Password, not a TOTP code: reaching this route at all required completing
     # the MFA challenge at login, so the session in hand is already proof of
-    # the second factor. See security-model.md T6 for what this does *not* do
-    # (it cannot revoke refresh tokens that were already issued).
-    await service.disable_mfa(current_user, payload.password)
+    # the second factor. The service revokes all old token versions and returns
+    # a replacement pair for this authenticated, password-verified session.
+    return await service.disable_mfa(current_user, payload.password)
 
 
 @router.get(
