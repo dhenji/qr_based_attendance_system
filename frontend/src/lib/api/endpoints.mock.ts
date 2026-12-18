@@ -38,7 +38,7 @@ import type {
 	ProgramResponse,
 	ScheduleItemResponse,
 	StructureChangeResponse,
-	TokenResponse,
+	TokenPairResponse,
 	YearLevelResponse,
 } from '$lib/shared/types';
 import { DEFAULT_TERM_WEEKS } from '$lib/shared/constants/terms';
@@ -68,7 +68,7 @@ const mockSessionCode = (seq: number): string => {
 // The backend's TokenResponse carries no user object; identity always comes
 // from GET /auth/me. Mock mode fills in a test-data student (24-0001).
 
-const MOCK_TOKENS: TokenResponse = {
+const MOCK_TOKENS: TokenPairResponse = {
 	access_token: 'mock-access-token',
 	refresh_token: 'mock-refresh-token',
 	mfa_pending: false,
@@ -2347,7 +2347,7 @@ export const mockAuthMfaSetup: NonNullable<(typeof defs.AuthMfaSetupEndpoint)['m
 	manual_entry_key: 'JBSWY3DPEB2XS2LP',
 });
 
-export const mockAuthMfaDisable: NonNullable<(typeof defs.AuthMfaDisableEndpoint)['mock']> = () => undefined;
+export const mockAuthMfaDisable: NonNullable<(typeof defs.AuthMfaDisableEndpoint)['mock']> = () => MOCK_TOKENS;
 
 export const mockAuthMfaBackupCodesGenerate: NonNullable<(typeof defs.AuthMfaBackupCodesGenerateEndpoint)['mock']> = () => ({
 	codes: Array.from({ length: 10 }, (_, i) => `MOCKC-${String(i).padStart(4, '0')}-CODE`),

@@ -79,7 +79,7 @@ export interface MfaSetupResponse {
 	manual_entry_key: string;
 }
 
-// POST /auth/mfa/disable — password-verified, 204 on success.
+// POST /auth/mfa/disable — password-verified; returns replacement tokens.
 export interface MfaDisableRequest {
 	password: string;
 }
@@ -109,7 +109,7 @@ export interface ChangePasswordRequest {
 }
 
 // POST /auth/login | /auth/register | /auth/refresh | /auth/mfa/verify |
-// /auth/login/verify | /auth/change-password
+// /auth/login/verify | /auth/change-password | /auth/mfa/disable
 //
 // Carries no user object — identity is resolved separately via GET /auth/me.
 // When mfa_pending is true, access_token/refresh_token are null and the caller
@@ -124,6 +124,17 @@ export interface TokenResponse {
 	otp_pending: boolean;
 	otp_token: string | null;
 	must_change_password: boolean;
+}
+
+// A completed authenticated session, as opposed to a login/MFA/OTP challenge.
+// Endpoints that rotate an already-authenticated session must return a full pair.
+export interface TokenPairResponse extends TokenResponse {
+	access_token: string;
+	refresh_token: string;
+	mfa_pending: false;
+	preauth_token: null;
+	otp_pending: false;
+	otp_token: null;
 }
 
 // GET /auth/me

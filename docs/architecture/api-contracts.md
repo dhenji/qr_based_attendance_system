@@ -1695,7 +1695,7 @@ regression: `backend/src/tests/test_unauthorized_response_headers.py`.
 | GET    | `/auth/me`                         | Current user info (role + security/MFA state) | — |
 | POST   | `/auth/mfa/setup`                  | Generate TOTP secret | 409 `mfa_already_enabled` |
 | POST   | `/auth/mfa/verify`                 | Verify TOTP or backup code (login exchange or setup) | 400 `invalid_credentials` · 400 `invalid_mfa_code` |
-| POST   | `/auth/mfa/disable`                | Disable MFA (password required; clears backup codes; bumps `token_version` and returns `204` with no replacement pair, so the acting session is signed out on its next request) | 400 `current_password_invalid` · 409 `mfa_not_enabled` |
+| POST   | `/auth/mfa/disable`                | Disable MFA and rotate the session (password required; clears backup codes; bumps `token_version`; returns `200 TokenResponse` for the acting session) | 400 `current_password_invalid` · 409 `mfa_not_enabled` |
 
 **Password change rotates the session:** `POST /auth/change-password` bumps
 `users.token_version`, so every JWT minted before the change is rejected —
@@ -1714,6 +1714,17 @@ requires a complete security-question pair unless one is already stored; the
 login page already enforces it, and the backend rejects a pair-less activation
 with `422 password_policy_violation` so a non-browser client cannot skip the
 step. Super Admin activation and an active admin's profile change are unaffected.
+
+**MFA disable also rotates the session:** `POST /auth/mfa/disable` verifies the
+current password, clears the TOTP secret and unconsumed backup codes, and bumps
+`users.token_version`. It returns a `200 TokenResponse` at that new version with
+non-null `access_token` and `refresh_token`, `mfa_pending=false`,
+`otp_pending=false`, and null `preauth_token`/`otp_token`; `must_change_password`
+reflects the account. The frontend models this successful-session response as
+`TokenPairResponse`, distinct from challenge-capable `TokenResponse` values. The
+acting client remains signed in while all previously issued pairs—including
+those on other devices—are revoked, and stores the pair before follow-up
+requests.
 
 **Login OTP (mandatory second factor):** a password-OK `POST /auth/login` no
 longer issues tokens directly, except for students/professors with MFA enabled
@@ -1792,8 +1803,9 @@ missing or invalid token is `400 invalid_captcha`. Deployment runbook:
 hash-checked single-use in `/auth/mfa/verify` (preauth exchange or setup). Each code
 is a 10-char base32 string (e.g. `X4T7-K9M2-PL`) — the 1.6 login/mfa input strips
 separators before verification. `POST /auth/mfa/disable` verifies the current
-password, sets `mfa_enabled=false`, clears the TOTP secret, and invalidates all
-unconsumed backup codes.
+password, sets `mfa_enabled=false`, clears the TOTP secret, invalidates all
+unconsumed backup codes, bumps `users.token_version`, and returns a replacement
+token pair for the acting session; previously issued pairs are revoked.
 
 **GET /auth/me (role + security state):** returns
 `{ id, role, first_name, last_name, email, mfa_enabled, security_question_set,

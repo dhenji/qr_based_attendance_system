@@ -25,12 +25,12 @@ vi.mock('$lib/features/auth/service', () => ({
 	disableMfa: vi.fn(),
 }));
 
-import type { MeResponse, TokenResponse } from '$lib/shared/types';
-import { changePassword, me } from '$lib/features/auth/service';
-import { authState, doChangePassword } from './store.svelte';
+import type { MeResponse, TokenPairResponse } from '$lib/shared/types';
+import { changePassword, disableMfa, me } from '$lib/features/auth/service';
+import { authState, doChangePassword, doMfaDisable } from './store.svelte';
 import { getAccessToken, getRefreshToken } from './tokens';
 
-const FRESH_TOKENS: TokenResponse = {
+const FRESH_TOKENS: TokenPairResponse = {
 	access_token: 'fresh-access-token',
 	refresh_token: 'fresh-refresh-token',
 	mfa_pending: false,
@@ -55,6 +55,50 @@ const ADMIN_ME: MeResponse = {
 	face_embedding_version: null,
 	claim_status: null,
 };
+
+describe('doMfaDisable', () => {
+	beforeEach(() => {
+		authState.user = {
+			id: '42',
+			email: 'admin@isu.edu.ph',
+			role: 'admin',
+			mfaEnabled: true,
+		};
+		authState.status = 'authenticated';
+		authState.mustChangePassword = false;
+		authState.error = null;
+	});
+
+	afterEach(() => {
+		localStorage.clear();
+		vi.clearAllMocks();
+	});
+
+	it('stores the replacement pair and keeps the acting session authenticated', async () => {
+		vi.mocked(disableMfa).mockResolvedValue(FRESH_TOKENS);
+
+		await doMfaDisable('CurrentPass1!');
+
+		expect(disableMfa).toHaveBeenCalledWith('CurrentPass1!');
+		expect(getAccessToken()).toBe('fresh-access-token');
+		expect(getRefreshToken()).toBe('fresh-refresh-token');
+		expect(authState.user?.mfaEnabled).toBe(false);
+		expect(authState.status).toBe('authenticated');
+		expect(me).not.toHaveBeenCalled();
+		expect(authState.error).toBeNull();
+	});
+
+	it('keeps MFA enabled and surfaces a rejected disable request', async () => {
+		vi.mocked(disableMfa).mockRejectedValue(new Error('That password is not correct.'));
+
+		await expect(doMfaDisable('wrong')).rejects.toThrow('That password is not correct.');
+
+		expect(getAccessToken()).toBeNull();
+		expect(authState.user?.mfaEnabled).toBe(true);
+		expect(authState.status).toBe('authenticated');
+		expect(authState.error).toBe('That password is not correct.');
+	});
+});
 
 describe('doChangePassword', () => {
 	beforeEach(() => {

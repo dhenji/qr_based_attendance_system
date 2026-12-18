@@ -2583,9 +2583,9 @@
   the response, so a replacement pair is valid on the very next request. The
   same ordering hazard had existed for `/auth/register`,
   `/auth/reset-password`, `/auth/password-recovery/reset`, and
-  `/auth/mfa/disable` (the last still returns no replacement pair, so it
-  deliberately signs the acting client out). A commit failure now surfaces as
-  an error response instead of a silent post-response failure. Because the
+  `/auth/mfa/disable` (which now returns a replacement pair under ADR-103). A
+  commit failure now surfaces as an error response instead of a silent
+  post-response failure. Because the
   function stack closes before the response is streamed, a response body must
   be built before returning — the CSV exports already pass `iter([content])`,
   and no route uses lazy DB reads or background tasks. The exception path is
@@ -2810,3 +2810,34 @@
   preservation contract; retry/discard remains a manual user action.
   (4) *Fall back to plaintext when WebCrypto is unavailable.* Rejected: it
   silently reintroduces T13; failing the enqueue is explicit and safe.
+
+### ADR-103: MFA Disable Rotates the Acting Session
+
+- **Decision:** `POST /auth/mfa/disable` returns a replacement `TokenResponse`
+  after incrementing `users.token_version`, rather than returning 204. The new
+  pair is minted at the incremented version: all previously issued access and
+  refresh tokens remain revoked, while the password-verified acting session
+  continues.
+- **Date:** 2026-12-18
+- **Status:** Accepted
+- **Context:** Issue #528 identified that `disable_mfa` bumped the account token
+  version but returned no replacement pair. The frontend's next authenticated
+  request then failed, and its refresh token was rejected for the same version
+  mismatch, signing the user out immediately after a successful settings change.
+  This repeated the session-stranding behavior fixed for password changes in
+  issue #510.
+- **Consequences:** The endpoint returns `200 TokenResponse`; the frontend
+  models the completed session as `TokenPairResponse`, excluding nullable or
+  challenge states, and stores the pair before its follow-up backup-code summary
+  request. Password verification, backup-code invalidation, MFA-secret
+  clearing, audit logging, and account-wide revocation are unchanged. The
+  function-scoped `DbSession` commits before responding, so the new pair is
+  accepted on the client's immediate next request (ADR-098). No schema or
+  migration change.
+- **Alternatives considered:**
+  (1) *Keep 204 and require re-login.* Rejected: the user has just
+  re-authenticated with the current password and the account-wide version bump
+  already provides revocation of other sessions; forcing the acting user to
+  sign in again is unnecessary and inconsistent with password changes.
+  (2) *Stop incrementing `token_version`.* Rejected: other devices would keep
+  valid sessions after a security-sensitive MFA change.

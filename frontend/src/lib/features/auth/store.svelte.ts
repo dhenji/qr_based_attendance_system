@@ -542,13 +542,15 @@ export const doMfaConfirmSetup = async (code: string): Promise<void> => {
 	});
 };
 
-// Disable MFA. Password-verified server-side, and it consumes any unspent
-// backup codes in the same request, so there is nothing to clean up here.
+// Disable MFA. The server verifies the password, consumes unspent backup
+// codes, bumps token_version, and returns a replacement pair for this session.
+// Store that pair before the component makes its next authenticated request.
 export const doMfaDisable = async (password: string): Promise<void> => {
 	authState.error = null;
 	return withLoading(async () => {
 		try {
-			await disableMfa(password);
+			const tokens = await disableMfa(password);
+			setTokens({ access: tokens.access_token, refresh: tokens.refresh_token });
 			if (authState.user) authState.user.mfaEnabled = false;
 		} catch (error: unknown) {
 			authState.error = toMessage(error, 'Could not disable MFA.');

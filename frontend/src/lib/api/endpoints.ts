@@ -7,6 +7,7 @@
 
 import type {
 	MeResponse,
+	TokenPairResponse,
 	TokenResponse,
 } from '$lib/shared/types';
 import type {
@@ -767,7 +768,7 @@ export const AuthMfaSetupEndpoint: EndpointDef<MfaSetupResponse> = {
 	mock: mockAuthMfaSetup,
 };
 
-export const AuthMfaDisableEndpoint: EndpointDef<void> = {
+export const AuthMfaDisableEndpoint: EndpointDef<TokenPairResponse> = {
 	url: '/auth/mfa/disable',
 	method: 'POST',
 	mock: mockAuthMfaDisable,

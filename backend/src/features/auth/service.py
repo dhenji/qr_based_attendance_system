@@ -1524,14 +1524,15 @@ class AuthService:
             secret=secret, qr_url=otpauth_url, manual_entry_key=secret
         )
 
-    async def disable_mfa(self, user: User, password: str) -> None:
-        """Turn MFA off, invalidating every outstanding backup code.
+    async def disable_mfa(self, user: User, password: str) -> TokenResponse:
+        """Turn MFA off, invalidate backup codes, and rotate the session.
 
-        The contract (api-contracts.md) is explicit about all four effects:
-        verify the password, clear `mfa_enabled`, clear the TOTP secret, and
-        invalidate the unconsumed backup codes. The last one is the security
-        point — leaving them live would hand a caller ten working codes for an
-        account that no longer challenges for a code.
+        Password verification, clearing `mfa_enabled` and the TOTP secret, and
+        invalidating unconsumed backup codes are atomic with the token-version
+        bump. The bump revokes every previously issued pair; returning a fresh
+        pair at the new version keeps only this password-verified session alive.
+        Leaving backup codes live would hand a caller working codes for an
+        account that no longer challenges for one.
 
         Codes are consumed with `used_at` rather than deleted, matching
         `generate_backup_codes`: the rows are the historical record, and
@@ -1580,6 +1581,8 @@ class AuthService:
         )
 
         await self._session.flush()
+
+        return self._build_tokens(user)
 
     async def generate_backup_codes(self, user: User) -> BackupCodesResponse:
         now: datetime = datetime.now(timezone.utc)
