@@ -39,8 +39,16 @@ export const SCAN_ERROR_MESSAGES: Record<string, string> = {
 	location_permission_denied: 'Location permission is required to verify your attendance. Enable location access in your device settings.',
 	location_timeout: 'We could not determine your current location in time. Move to an area with a clearer signal and try again.',
 	location_unavailable: 'We could not determine your current location. Enable location services and try again.',
-	gps_accuracy_too_low: 'Your GPS accuracy is too low to verify attendance. Move to an area with a clearer signal and try again.'
+	gps_accuracy_too_low: 'Your GPS accuracy is too low to verify attendance. Move to an area with a clearer signal and try again.',
+	queue_decryption_failed: 'This queued scan could not be decrypted on this device. Its stored data is preserved; reload and retry, or discard it.',
+	queue_encryption_failed: 'This scan could not be saved securely for offline sync. Try again when device storage is available.',
+	queue_crypto_unavailable: 'Secure device storage is unavailable in this browser, so the scan cannot be queued. Use a secure (HTTPS) connection and try again.'
 };
+
+// Own-property lookup so an arbitrary error code string can never resolve an
+// Object.prototype member (e.g. `toString`).
+export const scanErrorMessage = (code: string | null | undefined): string | null =>
+	code && Object.hasOwn(SCAN_ERROR_MESSAGES, code) ? SCAN_ERROR_MESSAGES[code] : null;
 
 // Friendly translations for the raw backend validation messages that reach
 // the student. Keys are substrings matched case-insensitively against the
@@ -106,8 +114,8 @@ export const toScanMessage = (error: unknown, fallback: string, remaining?: numb
 		) {
 			return translateValidationMessage(error.message);
 		}
-		if (error.code && SCAN_ERROR_MESSAGES[error.code]) {
-			const base = SCAN_ERROR_MESSAGES[error.code];
+		const base = scanErrorMessage(error.code);
+		if (base) {
 			const effectiveRemaining =
 				remaining ?? (error.code === 'attendance_attempt_limit_reached' ? 0 : undefined);
 			if (
@@ -123,6 +131,14 @@ export const toScanMessage = (error: unknown, fallback: string, remaining?: numb
 			return 'This session has closed for scanning.';
 		}
 		return fallback;
+	}
+	// Non-APIError domain errors (e.g. QueueCryptoError from the offline queue)
+	// carry a stable `code`; map those to friendly copy instead of showing raw
+	// diagnostics to the student.
+	if (error && typeof error === 'object' && 'code' in error) {
+		const code = (error as { code?: unknown }).code;
+		const mapped = typeof code === 'string' ? scanErrorMessage(code) : null;
+		if (mapped) return mapped;
 	}
 	return error instanceof Error && error.message ? error.message : fallback;
 };

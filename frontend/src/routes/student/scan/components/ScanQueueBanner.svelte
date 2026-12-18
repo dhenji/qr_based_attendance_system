@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { SCAN_ERROR_MESSAGES } from '$lib/features/liveness/errors';
+	import { scanErrorMessage } from '$lib/features/liveness/errors';
 	import type { QueuedScan } from '$lib/features/sync/service';
 
 	// Offline-outbox status for the scan page: the pending banner and the
@@ -29,7 +29,7 @@
 	}: ScanQueueBannerProps = $props();
 
 	const rejectedMessage = (code: string | null): string =>
-		(code && SCAN_ERROR_MESSAGES[code]) || 'The attendance scan was rejected.';
+		scanErrorMessage(code) || 'The attendance scan was rejected.';
 </script>
 
 {#if offline || pendingCount > 0}

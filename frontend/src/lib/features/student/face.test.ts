@@ -7,9 +7,10 @@ const mocks = vi.hoisted(() => ({
 	get: vi.fn()
 }));
 
-vi.mock('$lib/features/sync/service', () => ({
+vi.mock('$lib/features/sync/db', () => ({
 	FACE_STORE: 'face_embeddings',
 	KEY_STORE: 'face_keys',
+	idbAdd: vi.fn(async () => {}),
 	idbDelete: mocks.idbDelete,
 	idbGet: mocks.idbGet,
 	idbPut: mocks.idbPut

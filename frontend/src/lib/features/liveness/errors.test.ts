@@ -19,6 +19,36 @@ describe('toScanMessage', () => {
 		expect(message.toLowerCase()).not.toContain('overwrite');
 	});
 
+	it('maps queue crypto failure codes to clear guidance', () => {
+		for (const code of [
+			'queue_decryption_failed',
+			'queue_encryption_failed',
+			'queue_crypto_unavailable'
+		]) {
+			const message = toScanMessage(new APIError(code, 'failed'), fallback);
+			expect(message).toBe(SCAN_ERROR_MESSAGES[code]);
+			expect(message.toLowerCase()).not.toContain('re-enroll');
+		}
+	});
+
+	it('maps coded non-API errors such as QueueCryptoError without leaking raw text', () => {
+		for (const code of [
+			'queue_decryption_failed',
+			'queue_encryption_failed',
+			'queue_crypto_unavailable'
+		]) {
+			const err = Object.assign(new Error('technical crypto diagnostic'), { code });
+			expect(toScanMessage(err, fallback)).toBe(SCAN_ERROR_MESSAGES[code]);
+		}
+	});
+
+	it('ignores prototype member names as error codes', () => {
+		const apiErr = new APIError('toString', 'api failure');
+		expect(toScanMessage(apiErr, fallback)).toBe(fallback);
+		const clientErr = Object.assign(new Error('client failure'), { code: 'toString' });
+		expect(toScanMessage(clientErr, fallback)).toBe('client failure');
+	});
+
 	it('appends remaining attempts when provided', () => {
 		const err = new APIError('face_mismatch', 'nope');
 		expect(toScanMessage(err, fallback, 2)).toBe(

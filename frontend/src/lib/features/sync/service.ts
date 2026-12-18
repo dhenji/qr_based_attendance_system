@@ -9,14 +9,28 @@
 // last_error); transient failures — network loss, 429 rate-limit, timeouts,
 // 5xx — stay pending with exponential backoff.
 //
+// Queue payloads are AES-256-GCM encrypted at rest under the device key
+// (queueCrypto.ts). Only retry/display metadata stays plaintext; legacy
+// plaintext rows from earlier clients remain readable and are migrated the
+// first time they are decoded. No write path falls back to plaintext.
+//
 // Two fallbacks share one code path: PUBLIC_MOCK_MODE=true and environments
 // without IndexedDB (SSR, some private modes) use an in-memory map instead —
-// same shapes, lost on reload. flushQueue is a no-op in mock mode (there is
-// no backend to drain into).
+// same encrypted row shapes, lost on reload. flushQueue is a no-op in mock
+// mode (there is no backend to drain into).
 
 import { APIError, isMockMode } from '$lib/api/client';
 import type { LivenessEvidence } from '$lib/shared/types';
 import { submitAttendanceScan } from '$lib/features/liveness/service';
+import { QUEUE_STORE, SESSION_STORE, idbDelete, idbGet, idbGetAll, idbPut } from './db';
+import {
+	QueueCryptoError,
+	decryptQueuedPayload,
+	encryptQueuedPayload,
+	isQueuedPayloadEnvelope,
+	looksLikeEncryptedPayload,
+	type QueueCryptoErrorCode
+} from './queueCrypto';
 
 export type QueuedScanPayload = {
 	sessionId: number;
@@ -44,6 +58,13 @@ export type QueuedScan = {
 	attempts: number;
 	maxAttempts: number;
 	lastError: string | null;
+};
+
+// Persisted row shape. `payload` is normally an encrypted envelope; it stays
+// `unknown` because pre-upgrade clients wrote the scan object in plaintext and
+// those rows must remain readable.
+type StoredQueueRow = Omit<QueuedScan, 'payload'> & {
+	payload: unknown;
 };
 
 export type CachedSession = {
@@ -78,17 +99,11 @@ export type CachedSession = {
 	cached_at: string;
 };
 
-const DB_NAME = 'attendly';
-const DB_VERSION = 2;
-const QUEUE_STORE = 'attendance_queue';
-const SESSION_STORE = 'session_cache';
-export const FACE_STORE = 'face_embeddings';
-export const KEY_STORE = 'face_keys';
-
 // Synced rows are history, not work: prune them a week after they land so
 // the store stays bounded to genuinely actionable items.
 const SYNCED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_ATTEMPTS = 25;
+const UNREADABLE_SESSION_CODE = 'Queued scan';
 
 // Retry delay: min(30s * 2^retry_count, 30 minutes) per offline-first.md.
 export const retryDelayMs = (retryCount: number): number =>
@@ -119,80 +134,9 @@ export const registerOutboxSync = async (): Promise<void> => {
 	}
 };
 
-// --- IndexedDB plumbing ------------------------------------------------------
-
-export const openAppDb = (): Promise<IDBDatabase> =>
-	new Promise((resolve, reject) => {
-		if (typeof indexedDB === 'undefined') {
-			reject(new Error('IndexedDB is unavailable'));
-			return;
-		}
-		const request = indexedDB.open(DB_NAME, DB_VERSION);
-		request.onupgradeneeded = () => {
-			const db = request.result;
-			if (!db.objectStoreNames.contains(QUEUE_STORE)) {
-				const store = db.createObjectStore(QUEUE_STORE, { keyPath: 'id' });
-				store.createIndex('status', 'status');
-			}
-			if (!db.objectStoreNames.contains(SESSION_STORE)) {
-				db.createObjectStore(SESSION_STORE, { keyPath: 'session_id' });
-			}
-			// v2: face-embedding cache (keyPath 'student') + device keys
-			// (keyPath 'id'). Existing v1 stores carry over untouched.
-			if (!db.objectStoreNames.contains(FACE_STORE)) {
-				db.createObjectStore(FACE_STORE, { keyPath: 'student' });
-			}
-			if (!db.objectStoreNames.contains(KEY_STORE)) {
-				db.createObjectStore(KEY_STORE, { keyPath: 'id' });
-			}
-		};
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error ?? new Error('Unable to open offline queue'));
-	});
-
-const requestToPromise = <T>(request: IDBRequest<T>): Promise<T> =>
-	new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error ?? new Error('Offline queue access failed'));
-	});
-
-const withStore = async <T>(
-	storeName: string,
-	mode: IDBTransactionMode,
-	run: (store: IDBObjectStore) => Promise<T>
-): Promise<T> => {
-	const db = await openAppDb();
-	try {
-		const transaction = db.transaction(storeName, mode);
-		const result = await run(transaction.objectStore(storeName));
-		await new Promise<void>((resolve, reject) => {
-			transaction.oncomplete = () => resolve();
-			transaction.onerror = () => reject(transaction.error ?? new Error('Offline queue write failed'));
-			transaction.onabort = () => reject(transaction.error ?? new Error('Offline queue write aborted'));
-		});
-		return result;
-	} finally {
-		db.close();
-	}
-};
-
-// Generic IndexedDB access against the shared database, for sibling slices
-// (face-embedding cache). Callers own their fallback when storage is
-// unavailable — these throw.
-export const idbGet = async <T>(storeName: string, key: IDBValidKey): Promise<T | undefined> =>
-	withStore(storeName, 'readonly', (store) => requestToPromise(store.get(key) as IDBRequest<T | undefined>));
-
-export const idbGetAll = async <T>(storeName: string): Promise<T[]> =>
-	withStore(storeName, 'readonly', (store) => requestToPromise(store.getAll() as IDBRequest<T[]>));
-
-export const idbPut = async (storeName: string, value: unknown): Promise<void> =>
-	withStore(storeName, 'readwrite', async (store) => void requestToPromise(store.put(value)));
-
-export const idbDelete = async (storeName: string, key: IDBValidKey): Promise<void> =>
-	withStore(storeName, 'readwrite', async (store) => void requestToPromise(store.delete(key)));
-
-// In-memory fallback (mock mode or no IndexedDB): same row shapes, lost on reload.
-const memoryQueue = new Map<string, QueuedScan>();
+// In-memory fallback (mock mode or no IndexedDB): same encrypted row shapes,
+// lost on reload. The device key is held in memory for the same lifetime.
+const memoryQueue = new Map<string, StoredQueueRow>();
 const memorySessions = new Map<number, CachedSession>();
 let idbUnusable = false;
 
@@ -234,7 +178,7 @@ const idbOrMemory = async <T>(fn: () => Promise<T>, fallback: () => T): Promise<
 	}
 };
 
-// --- Queue -------------------------------------------------------------------
+// --- Queue storage -----------------------------------------------------------
 
 const nowIso = (): string => new Date().toISOString();
 
@@ -249,26 +193,153 @@ export const newQueueId = (): string => {
 	return `q-${Date.now().toString(36)}-${fallbackSeq.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-const listRows = (): Promise<QueuedScan[]> =>
+const codecOptions = () => ({ memoryOnly: useMemory() });
+
+const listRawRows = (): Promise<StoredQueueRow[]> =>
 	idbOrMemory(
-		() => idbGetAll<QueuedScan>(QUEUE_STORE),
+		() => idbGetAll<StoredQueueRow>(QUEUE_STORE),
 		() => [...memoryQueue.values()]
 	);
 
-const writeRow = (row: QueuedScan): Promise<void> =>
+const getRawRow = (id: string): Promise<StoredQueueRow | undefined> =>
+	idbOrMemory(
+		() => idbGet<StoredQueueRow>(QUEUE_STORE, id),
+		() => memoryQueue.get(id)
+	);
+
+const writeRawRow = (row: StoredQueueRow): Promise<void> =>
 	idbOrMemory(
 		() => idbPut(QUEUE_STORE, row),
 		() => void memoryQueue.set(row.id, row)
 	);
 
-const deleteRow = (id: string): Promise<void> =>
+const deleteRawRow = (id: string): Promise<void> =>
 	idbOrMemory(
 		() => idbDelete(QUEUE_STORE, id),
 		() => void memoryQueue.delete(id)
 	);
 
-const byOldest = (a: QueuedScan, b: QueuedScan): number =>
+const byOldest = <T extends { createdAt: string; id: string }>(a: T, b: T): number =>
 	a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt);
+
+const isPlaintextPayload = (value: unknown): value is QueuedScanPayload =>
+	!!value &&
+	typeof value === 'object' &&
+	!Array.isArray(value) &&
+	!looksLikeEncryptedPayload(value);
+
+// decodeStoredRow
+// Returns the public (decrypted) row. Encrypted rows are decrypted in memory;
+// legacy plaintext rows are encrypted and written back before returning, so a
+// read is also the migration point. Throws QueueCryptoError when the envelope
+// cannot be read — callers must preserve the stored payload.
+const decodeStoredRow = async (raw: StoredQueueRow): Promise<QueuedScan> => {
+	if (isQueuedPayloadEnvelope(raw.payload)) {
+		const payload = await decryptQueuedPayload<QueuedScanPayload>(
+			raw,
+			raw.payload,
+			codecOptions()
+		);
+		if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+			throw new QueueCryptoError('queue_decryption_failed', 'Queued scan payload is invalid');
+		}
+		return { ...raw, payload };
+	}
+
+	if (looksLikeEncryptedPayload(raw.payload)) {
+		throw new QueueCryptoError(
+			'queue_decryption_failed',
+			'Unsupported or malformed encrypted queue payload'
+		);
+	}
+
+	if (!isPlaintextPayload(raw.payload)) {
+		throw new QueueCryptoError('queue_decryption_failed', 'Queued scan payload is invalid');
+	}
+
+	const payload = raw.payload;
+	const envelope = await encryptQueuedPayload(raw, payload, codecOptions());
+	await writeRawRow({ ...raw, payload: envelope });
+	return { ...raw, payload };
+};
+
+const ensureEncryptedRow = async (raw: StoredQueueRow): Promise<StoredQueueRow> => {
+	if (isQueuedPayloadEnvelope(raw.payload)) return raw;
+	// Preserve an unsupported/malformed envelope verbatim: metadata-only writes
+	// must never replace ciphertext with plaintext or discard it.
+	if (looksLikeEncryptedPayload(raw.payload)) return raw;
+	if (!isPlaintextPayload(raw.payload)) {
+		throw new QueueCryptoError('queue_encryption_failed', 'Queued scan payload is invalid');
+	}
+	const envelope = await encryptQueuedPayload(raw, raw.payload, codecOptions());
+	return { ...raw, payload: envelope };
+};
+
+type RowMetadataPatch = Partial<
+	Pick<StoredQueueRow, 'status' | 'updatedAt' | 'attempts' | 'lastError'>
+>;
+
+const writeRowMetadata = async (raw: StoredQueueRow, patch: RowMetadataPatch): Promise<void> => {
+	const safe = await ensureEncryptedRow(raw);
+	await writeRawRow({ ...safe, ...patch });
+};
+
+const decodeErrorCode = (error: unknown): QueueCryptoErrorCode =>
+	error instanceof QueueCryptoError ? error.code : 'queue_decryption_failed';
+
+// Marks a row whose payload cannot be decoded as rejected without touching the
+// ciphertext. Legacy plaintext rows are left untouched: rewriting their
+// metadata would persist plaintext, so those stay pending until encryption is
+// available again. Returns whether the metadata write happened.
+const rejectUnreadableRow = async (
+	raw: StoredQueueRow,
+	code: QueueCryptoErrorCode
+): Promise<boolean> => {
+	if (!isQueuedPayloadEnvelope(raw.payload) && !looksLikeEncryptedPayload(raw.payload)) {
+		return false;
+	}
+	// Already surfaced and preserved; avoid rewriting updatedAt on every read.
+	if (raw.status === 'rejected' && raw.lastError === code) return true;
+	try {
+		await writeRawRow({
+			...raw,
+			status: 'rejected',
+			updatedAt: nowIso(),
+			lastError: code
+		});
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+const placeholderEvidence = (): LivenessEvidence => ({
+	blinkDetected: false,
+	headTurnLeft: false,
+	headTurnRight: false,
+	earSamples: [],
+	pnpEvidence: {}
+});
+
+// Display-only stand-in for an unreadable row. It carries no decrypted
+// biometric/location data, just enough for the pending/rejected cards.
+const unreadableQueuedScan = (
+	raw: StoredQueueRow,
+	code: QueueCryptoErrorCode,
+	status: QueuedScanStatus = raw.status
+): QueuedScan => ({
+	...raw,
+	status,
+	lastError: code,
+	payload: {
+		sessionId: 0,
+		sessionCode: UNREADABLE_SESSION_CODE,
+		studentNumber: '',
+		gps: null,
+		livenessEvidence: placeholderEvidence(),
+		scannedAt: raw.createdAt
+	}
+});
 
 // Single-flight guard for flushQueue: the per-page `flushing` flags don't span
 // callers (the scan page's online drain vs History's "Sync now"), and two
@@ -287,10 +358,15 @@ let draining = false;
 // back to pending; rows genuinely mid-drain are protected by `draining`.
 const recoverOrphanedSyncing = async (): Promise<void> => {
 	if (draining) return;
-	const rows = await listRows();
+	const rows = await listRawRows();
 	for (const row of rows) {
 		if (row.status === 'syncing') {
-			await writeRow({ ...row, status: 'pending', updatedAt: nowIso() });
+			try {
+				await writeRowMetadata(row, { status: 'pending', updatedAt: nowIso() });
+			} catch {
+				// A legacy plaintext row cannot be rewritten while encryption is
+				// unavailable; leave it untouched (still counted as pending).
+			}
 		}
 	}
 };
@@ -302,71 +378,120 @@ const recoverOrphanedSyncing = async (): Promise<void> => {
 export const queue = {
 	// Enqueue a completed scan submission for later sync
 	enqueue: async (record: Omit<QueuedScan, 'id' | 'createdAt' | 'updatedAt' | 'attempts' | 'maxAttempts' | 'status' | 'lastError'>): Promise<QueuedScan> => {
-		const rows = await listRows();
-		const existing = rows.find(
-			(row) =>
-				row.payload.sessionId === record.payload.sessionId &&
-				(row.status === 'pending' || row.status === 'syncing')
+		const rows = (await listRawRows()).filter(
+			(row) => row.status === 'pending' || row.status === 'syncing'
 		);
-		if (existing) return existing;
+		for (const raw of rows) {
+			let existing: QueuedScan;
+			try {
+				existing = await decodeStoredRow(raw);
+			} catch (error) {
+				// A corrupt row must not block a fresh scan; surface it as
+				// rejected where its ciphertext can be preserved.
+				await rejectUnreadableRow(raw, decodeErrorCode(error));
+				continue;
+			}
+			if (existing.payload.sessionId === record.payload.sessionId) return existing;
+		}
+
+		const id = newQueueId();
 		const createdAt = nowIso();
-		const row: QueuedScan = {
-			...record,
-			id: newQueueId(),
+		// Encrypt before persisting: an unavailable key/crypto fails the
+		// enqueue instead of falling back to a plaintext row.
+		const envelope = await encryptQueuedPayload(
+			{ id, type: record.type },
+			record.payload,
+			codecOptions()
+		);
+		const row: StoredQueueRow = {
+			id,
+			type: record.type,
 			status: 'pending',
+			payload: envelope,
 			createdAt,
 			updatedAt: createdAt,
 			attempts: 0,
 			maxAttempts: DEFAULT_MAX_ATTEMPTS,
 			lastError: null
 		};
-		await writeRow(row);
+		await writeRawRow(row);
 		// Nudge a future worker wake-up; never breaks the enqueue itself.
 		void registerOutboxSync().catch(() => undefined);
-		return row;
+		return { ...row, payload: record.payload };
 	},
 
 	// Oldest pending item (next to sync)
 	dequeue: async (): Promise<QueuedScan | null> => {
-		const rows = await listRows();
-		return rows.filter((row) => row.status === 'pending').sort(byOldest)[0] ?? null;
+		const rows = (await listRawRows())
+			.filter((row) => row.status === 'pending')
+			.sort(byOldest);
+		for (const raw of rows) {
+			try {
+				return await decodeStoredRow(raw);
+			} catch (error) {
+				await rejectUnreadableRow(raw, decodeErrorCode(error));
+			}
+		}
+		return null;
 	},
 
 	// Update record status
 	updateStatus: async (id: string, status: QueuedScanStatus): Promise<void> => {
-		const rows = await listRows();
-		const row = rows.find((entry) => entry.id === id);
+		const row = await getRawRow(id);
 		if (!row) return;
-		await writeRow({ ...row, status, updatedAt: nowIso() });
+		await writeRowMetadata(row, { status, updatedAt: nowIso() });
 	},
 
 	// All pending (or mid-sync) records, oldest first
 	getPending: async (): Promise<QueuedScan[]> => {
 		await recoverOrphanedSyncing();
-		const rows = await listRows();
-		return rows
+		const rows = (await listRawRows())
 			.filter((row) => row.status === 'pending' || row.status === 'syncing')
 			.sort(byOldest);
+		const pending: QueuedScan[] = [];
+		for (const raw of rows) {
+			try {
+				pending.push(await decodeStoredRow(raw));
+			} catch (error) {
+				const code = decodeErrorCode(error);
+				const rejected = await rejectUnreadableRow(raw, code);
+				if (!rejected) pending.push(unreadableQueuedScan(raw, code));
+			}
+		}
+		return pending;
 	},
 
 	// Actionable queue depth for the scan banner (pending + syncing only).
 	// Rejected rows have their own card with Retry/Discard, so they are
-	// excluded here to avoid double-counting the same record twice.
+	// excluded here to avoid double-counting the same record twice. This is
+	// metadata-only: it never decrypts the (possibly large) payload.
 	getPendingCount: async (): Promise<number> => {
 		await recoverOrphanedSyncing();
-		const rows = await listRows();
+		const rows = await listRawRows();
 		return rows.filter((row) => row.status === 'pending' || row.status === 'syncing').length;
 	},
 
 	// Rejected items stay visible until the student discards them
 	getRejected: async (): Promise<QueuedScan[]> => {
-		const rows = await listRows();
-		return rows.filter((row) => row.status === 'rejected').sort(byOldest);
+		const rows = (await listRawRows())
+			.filter((row) => row.status === 'rejected')
+			.sort(byOldest);
+		const rejected: QueuedScan[] = [];
+		for (const raw of rows) {
+			try {
+				rejected.push(await decodeStoredRow(raw));
+			} catch (error) {
+				const code = decodeErrorCode(error);
+				await rejectUnreadableRow(raw, code);
+				rejected.push(unreadableQueuedScan(raw, code, 'rejected'));
+			}
+		}
+		return rejected;
 	},
 
 	// Discard a rejected (or stale pending) item
 	remove: async (id: string): Promise<void> => {
-		await deleteRow(id);
+		await deleteRawRow(id);
 	}
 };
 
@@ -404,23 +529,34 @@ const isTransientApiError = (error: APIError): boolean => {
 };
 
 const markRejected = async (id: string, lastError: string): Promise<void> => {
-	const rows = await listRows();
-	const row = rows.find((entry) => entry.id === id);
+	const row = await getRawRow(id);
 	if (row) {
-		await writeRow({ ...row, status: 'rejected', updatedAt: nowIso(), lastError });
+		await writeRowMetadata(row, { status: 'rejected', updatedAt: nowIso(), lastError });
 	}
 };
 
-const markPendingForRetry = async (id: string, lastError: string): Promise<'rejected' | 'pending'> => {
-	const rows = await listRows();
-	const row = rows.find((entry) => entry.id === id);
+const markPendingForRetry = async (
+	id: string,
+	lastError: string
+): Promise<'rejected' | 'pending'> => {
+	const row = await getRawRow(id);
 	if (!row) return 'pending';
 	const attempts = row.attempts + 1;
 	if (attempts >= row.maxAttempts) {
-		await writeRow({ ...row, status: 'rejected', updatedAt: nowIso(), attempts, lastError });
+		await writeRowMetadata(row, {
+			status: 'rejected',
+			updatedAt: nowIso(),
+			attempts,
+			lastError
+		});
 		return 'rejected';
 	}
-	await writeRow({ ...row, status: 'pending', updatedAt: nowIso(), attempts, lastError });
+	await writeRowMetadata(row, {
+		status: 'pending',
+		updatedAt: nowIso(),
+		attempts,
+		lastError
+	});
 	return 'pending';
 };
 
@@ -437,13 +573,25 @@ const drainOnce = async (): Promise<{ synced: number; rejected: number; failed: 
 	draining = true;
 	try {
 		await recoverOrphanedSyncing();
-		const pending = (await listRows())
+		const pending = (await listRawRows())
 			.filter((row) => row.status === 'pending')
 			.sort(byOldest);
 		let synced = 0;
 		let rejected = 0;
 		let failed = 0;
-		for (const item of pending) {
+		for (const raw of pending) {
+			let item: QueuedScan;
+			try {
+				item = await decodeStoredRow(raw);
+			} catch (error) {
+				// Undecryptable evidence is preserved (never deleted or
+				// overwritten) and surfaced as a rejected row the student can
+				// retry or discard. A legacy plaintext row whose migration
+				// fails cannot be rewritten at all, so it stays pending.
+				if (await rejectUnreadableRow(raw, decodeErrorCode(error))) rejected += 1;
+				else failed += 1;
+				continue;
+			}
 			await queue.updateStatus(item.id, 'syncing');
 			try {
 				await submitAttendanceScan({
@@ -529,10 +677,10 @@ export const flushQueue = async (): Promise<{ synced: number; rejected: number; 
 
 const pruneSynced = async (): Promise<void> => {
 	const cutoff = Date.now() - SYNCED_RETENTION_MS;
-	const rows = await listRows();
+	const rows = await listRawRows();
 	for (const row of rows) {
 		if (row.status === 'synced' && Date.parse(row.updatedAt) < cutoff) {
-			await deleteRow(row.id);
+			await deleteRawRow(row.id);
 		}
 	}
 };
