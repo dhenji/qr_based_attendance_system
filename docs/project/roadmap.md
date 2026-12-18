@@ -307,7 +307,7 @@
 **Goal:** End-to-end testing across all portals, security validation, performance benchmarks.
 
 > **Status:** all deliverables landed and measured; suite was 707 collected cases
-> in 45 files at the time of this run (now 1268 in 101 — re-check with
+> in 45 files at the time of this run (now 1269 in 101 — re-check with
 > `pytest src/tests -q --collect-only`), green on SQLite and on Postgres. Load: 11.0 req/s over 5 minutes
 > with 30 virtual students, scan p50 18ms / p95 26ms / p99 33ms, zero spurious
 > duplicate rejections. Risk batch: 10,058 rows in 4.2s, identical with
@@ -405,7 +405,7 @@ disagree with the page above it.
   `pending_sync_count`)
 - Admin reset-password ×3 (admin / student / professor accounts) — one
   implementation, `AuthService.admin_reset_password`
-- `POST /auth/mfa/disable` (password required; clears backup codes)
+- `POST /auth/mfa/disable` (password required; clears TOTP/backup codes, bumps `token_version`, and returns a replacement token pair)
 - Dashboard summaries ×3 (`/student/dashboard`, `/professor/dashboard`, `/admin/dashboard`)
 - CSV export/template ×3 (student history, attendance overview, roster template)
 - `GET /auth/me` + profile enrichments

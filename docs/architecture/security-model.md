@@ -123,18 +123,17 @@ in hand is already proof of the second factor.
 **What disabling does not do:** it cannot retire one device selectively. Tokens
 are stateless JWTs, and the only revocation lever is a coarse per-account
 `users.token_version` bump checked by both the access-token dependency and the
-refresh exchange. `POST /auth/mfa/disable` bumps it, so every previously issued
-token stops working — but the endpoint returns `204` with no replacement pair,
-so the acting client is signed out on its next request (the same 401 →
-failed-refresh shape that issue #510 fixed for password changes). Finer-grained
-per-session revocation would need a session table; not built.
+refresh exchange. `POST /auth/mfa/disable` bumps it, revoking every previously
+issued pair, and returns a replacement pair at the new version for the
+password-verified acting client. Finer-grained per-session revocation would
+need a session table; not built.
 
 ### Session and token lifecycle (current)
 
 - Access tokens expire after 15 minutes; refresh tokens after 7 days. The client transparently refreshes on 401 and retries once; concurrent 401s share a single in-flight refresh.
 - Idle timeout is backend-owned and role-based (student 45 min, professor 30 min, admin 15 min by default), exposed via `GET /auth/session-policy`. Server-side idle enforcement rejects requests whose `last_activity_at` exceeds the configured window.
 - Logout and security-sensitive changes increment `token_version`, invalidating all outstanding JWTs. `POST /auth/logout` revokes server-side.
-- A password write revokes **and replaces**: `/auth/change-password` and both password-reset endpoints return a replacement pair minted at the new `token_version` (the reset routes return an MFA challenge instead for MFA-enabled accounts), so the acting client survives its own credential change while every other session is invalidated (issue #510).
+- Password writes and MFA disable revoke **and replace**: `/auth/change-password`, password-reset endpoints, and `/auth/mfa/disable` return a replacement pair minted at the new `token_version` (reset routes return an MFA challenge instead for MFA-enabled accounts), so the acting client survives its credential/security change while every other session is invalidated (issues #510 and #528).
 - Cross-tab logout redirects to login with `?reason=signed_out_elsewhere` and shows a notice; idle timeout and same-tab session expiry redirect to `?reason=idle` / `?reason=session_expired` respectively.
 - Tokens are stored in `localStorage` (XSS exposure). See the idle-session implementation plan for the proposed hardening.
 
@@ -145,7 +144,7 @@ per-session revocation would need a session table; not built.
 - Access tokens expire after 15 minutes; refresh tokens after 7 days (absolute ceiling, never extended by activity).
 - Idle timeout is backend-owned and role-based (student 45 min, professor 30 min, admin 15 min by default), exposed via `GET /auth/session-policy`; the frontend mirrors it for the warning modal and countdown, with `PUBLIC_IDLE_*` as early-load fallbacks.
 - Server-side idle enforcement rejects requests whose `last_activity_at` is older than the configured window; `last_activity_at` is updated at most once per minute per account.
-- Logout and security-sensitive changes (password change/reset, MFA disable, admin deactivation, lockout actions) increment `token_version`, invalidating all outstanding JWTs. A password change/reset returns a replacement pair to the acting client at the new version, so that session continues while other devices are revoked. The version bump is committed before the response is sent (`_get_db` is function-scoped), so the replacement pair is accepted by the client's immediate follow-up request — see ADR-098 for the ordering hazard this closes.
+- Logout and security-sensitive changes (password change/reset, MFA disable, admin deactivation, lockout actions) increment `token_version`, invalidating all outstanding JWTs. Password change/reset and MFA disable return a replacement pair to the acting client at the new version, so that session continues while other devices are revoked. The version bump is committed before the response is sent (`_get_db` is function-scoped), so the replacement pair is accepted by the client's immediate follow-up request — see ADR-098 for the ordering hazard this closes.
 - Logout is best-effort server-side: the client refreshes the access token first if needed so revocation still succeeds after expiry.
 - Expiry always resolves to the login page with a reason parameter: idle timeout → `?reason=idle`, an unrecoverable refresh (expired/revoked refresh token) → `?reason=session_expired`, a sign-out in another tab → `?reason=signed_out_elsewhere`. A rejected refresh also clears tokens and notifies the auth store, which performs the same-tab redirect; 401 responses never carry `WWW-Authenticate`, so the browser's native auth dialog cannot appear.
 - There is no cross-device session list; revocation is coarse (all sessions for the account).
