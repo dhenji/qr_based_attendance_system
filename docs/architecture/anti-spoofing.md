@@ -473,8 +473,8 @@ scan page (Svelte)
   decoded from `live_face_embedding`.
 - Reference embedding is decrypted from `students.face_embedding` (legacy
   plaintext `FACEEMB1` rows are accepted during rollout) and then deserialized.
-  Missing/wrong keys or corrupt envelopes fail closed with 503
-  `face_embedding_unavailable` before an attempt is consumed.
+  Missing key material for the stored key version or corrupt envelopes fail
+  closed with 503 `face_embedding_unavailable` before an attempt is consumed.
 - `face_match_score = cosine_similarity(reference_embedding, live_embedding)`,
   stored as `Decimal(5,4)`.
 - Thresholds:

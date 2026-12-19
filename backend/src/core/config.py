@@ -2,10 +2,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic import model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+def _validate_face_embedding_key(raw_key: SecretStr, setting_name: str) -> None:
+    try:
+        decoded = base64.b64decode(raw_key.get_secret_value().strip(), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"{setting_name} must be valid base64") from exc
+    if len(decoded) != 32:
+        raise ValueError(f"{setting_name} must decode to 32 bytes")
 
 
 class Settings(BaseSettings):
@@ -59,11 +70,18 @@ class Settings(BaseSettings):
     face_input_size: int = 112
     face_embedding_normalize: str = "minus_one_one"
     # Server-side AES-256-GCM encryption for students.face_embedding at rest.
-    # Base64-encoded 32-byte key, separate from BACKUP_ENCRYPTION_KEY. Empty is
-    # allowed only when DEBUG=true for non-biometric development paths; face
-    # enrollment, scan, and pull fail closed until a key is configured.
-    face_embedding_encryption_key: str = ""
+    # The legacy single key remains supported. A non-empty versioned keyring is
+    # authoritative and enables staged rotation. All keys are base64-encoded
+    # 32-byte values, separate from BACKUP_ENCRYPTION_KEY. Empty is allowed
+    # only when DEBUG=true for non-biometric development paths.
+    face_embedding_encryption_key: SecretStr = SecretStr("")
     face_embedding_encryption_key_version: int = 1
+    # JSON map of envelope key versions to base64-encoded 32-byte keys. When
+    # configured, this ring is authoritative; the single-key fields above
+    # remain the backward-compatible path when the ring is empty.
+    face_embedding_encryption_keys: Annotated[dict[int, SecretStr], NoDecode] = Field(
+        default_factory=dict
+    )
 
     # GPS / geofence hardening
     gps_review_accuracy_threshold: float = 100.0
@@ -182,7 +200,36 @@ class Settings(BaseSettings):
     benchmark_mode: bool = False
     backup_compression_level: int = 6
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        hide_input_in_errors=True,
+    )
+
+    @field_validator("face_embedding_encryption_keys", mode="before")
+    @classmethod
+    def parse_face_embedding_encryption_keys(cls, value: object) -> object:
+        # Env/dotenv values arrive as raw strings (NoDecode skips pydantic-
+        # settings' JSON decoder), so blank optional values become an empty
+        # keyring while malformed JSON fails as a normal redacted
+        # ValidationError instead of an uncaught SettingsError.
+        if not isinstance(value, str):
+            return value
+        raw = value.strip()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                "FACE_EMBEDDING_ENCRYPTION_KEYS must be valid JSON"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                "FACE_EMBEDDING_ENCRYPTION_KEYS must be a JSON object mapping "
+                "key versions to base64 keys"
+            )
+        return parsed
 
     @model_validator(mode="after")
     def require_jwt_secret_in_prod(self) -> "Settings":
@@ -193,27 +240,45 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_face_embedding_encryption(self) -> "Settings":
-        raw_key = self.face_embedding_encryption_key.strip()
-        if raw_key:
-            try:
-                decoded = base64.b64decode(raw_key, validate=True)
-            except (binascii.Error, ValueError) as exc:
-                raise ValueError(
-                    "FACE_EMBEDDING_ENCRYPTION_KEY must be valid base64"
-                ) from exc
-            if len(decoded) != 32:
-                raise ValueError(
-                    "FACE_EMBEDDING_ENCRYPTION_KEY must decode to 32 bytes"
-                )
-        elif not self.debug:
-            raise ValueError(
-                "FACE_EMBEDDING_ENCRYPTION_KEY must be set when DEBUG=false"
-            )
-
-        if not 1 <= self.face_embedding_encryption_key_version <= 0xFFFFFFFF:
+        active_version = self.face_embedding_encryption_key_version
+        if (
+            isinstance(active_version, bool)
+            or not isinstance(active_version, int)
+            or not 1 <= active_version <= 0xFFFFFFFF
+        ):
             raise ValueError(
                 "FACE_EMBEDDING_ENCRYPTION_KEY_VERSION must be a positive 32-bit integer"
             )
+
+        keyring = self.face_embedding_encryption_keys
+        if keyring:
+            for version, raw_key in keyring.items():
+                if (
+                    isinstance(version, bool)
+                    or not isinstance(version, int)
+                    or not 1 <= version <= 0xFFFFFFFF
+                ):
+                    raise ValueError(
+                        "FACE_EMBEDDING_ENCRYPTION_KEYS versions must be positive "
+                        "32-bit integers"
+                    )
+                _validate_face_embedding_key(
+                    raw_key, f"FACE_EMBEDDING_ENCRYPTION_KEYS[{version}]"
+                )
+            if active_version not in keyring:
+                raise ValueError(
+                    "FACE_EMBEDDING_ENCRYPTION_KEYS must contain the active "
+                    "FACE_EMBEDDING_ENCRYPTION_KEY_VERSION"
+                )
+        else:
+            raw_key = self.face_embedding_encryption_key
+            if raw_key.get_secret_value().strip():
+                _validate_face_embedding_key(raw_key, "FACE_EMBEDDING_ENCRYPTION_KEY")
+            elif not self.debug:
+                raise ValueError(
+                    "FACE_EMBEDDING_ENCRYPTION_KEY or "
+                    "FACE_EMBEDDING_ENCRYPTION_KEYS must be set when DEBUG=false"
+                )
 
         return self
 

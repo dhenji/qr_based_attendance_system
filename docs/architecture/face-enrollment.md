@@ -25,8 +25,8 @@ Key properties:
   by comparing a version integer; no push/WebSocket infrastructure required.
 - **Encrypted at rest** (D28/T9, ADR-101): `students.face_embedding` stores an
   AES-256-GCM `FACEENC1` envelope, not plaintext `FACEEMB1`. A server-side key
-  (`FACE_EMBEDDING_ENCRYPTION_KEY`) is required when `DEBUG=false`; failures
-  fail closed.
+  or keyring is required when `DEBUG=false`; reads select by envelope key
+  version and failures fail closed.
 - **Offline-capable** (D30): the queue stores liveness evidence; the live
   embedding is generated server-side from the submitted image, so only evidence
   and the image sync to the server.
@@ -124,20 +124,27 @@ implementation (D28/T9, ADR-101):
   version · 12-byte random nonce (fresh per write) · `ciphertext || 16-byte GCM
   tag`. Associated data is the header plus the big-endian student row id, so a
   blob copied to another student's row fails authentication.
-- **Key:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a base64-encoded 32-byte key,
-  separate from `BACKUP_ENCRYPTION_KEY`; `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`
-  defaults to `1`. It is required when `DEBUG=false` and malformed values fail
-  Settings validation at boot. In debug an empty key still boots for
-  non-biometric paths, but enrollment/scan/pull fail closed.
-- **Failure handling:** missing/wrong key, key-version mismatch, unsupported
-  envelope version, unknown format, truncation, tampering, or transplanted
-  ciphertext raises a crypto error. Services log it and return 503
+- **Key:** `FACE_EMBEDDING_ENCRYPTION_KEY` remains the backward-compatible
+  base64-encoded 32-byte single key, separate from `BACKUP_ENCRYPTION_KEY`.
+  `FACE_EMBEDDING_ENCRYPTION_KEYS` optionally supplies a JSON map of envelope
+  key versions to base64-encoded 32-byte keys; when non-empty, it is
+  authoritative and must include `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`, the
+  active write version (default `1`). Production must configure either a usable
+  single key or a keyring; malformed entries or a missing active version fail
+  Settings validation at boot. Key material values use `SecretStr`, and
+  validation errors redact submitted values. In debug an empty configuration
+  still boots for non-biometric paths, but enrollment/scan/pull fail closed.
+- **Failure handling:** missing key material for an envelope's version,
+  unsupported envelope version, unknown format, truncation, tampering, or
+  transplanted ciphertext raises a crypto error. Services log it and return 503
   `face_embedding_unavailable`; stored bytes are never overwritten and the
   student is never instructed to re-enroll.
-- **Legacy compatibility:** pre-encryption plaintext `FACEEMB1` rows remain
-  readable while a usable key is configured. New writes never produce
-  plaintext. The idempotent batched backfill CLI converts legacy rows and
-  verifies that none remain (see §2.3).
+- **Legacy compatibility and rotation:** pre-encryption plaintext `FACEEMB1`
+  rows remain readable while a usable key is configured. New writes never
+  produce plaintext. The idempotent batched backfill CLI converts legacy rows
+  and verifies that none remain; the rotation CLI rewraps envelopes under
+  retained older key versions to the active key without changing
+  `face_embedding_version` (see §2.3 and Runbook 9).
 - **`students.face_embedding`** (BYTEA NULL): encrypted `FACEENC1` envelope
   (or a legacy `FACEEMB1` row before backfill).
 - **`students.face_embedding_algorithm`** (TEXT): `mobilefacenet-v1` or
@@ -151,10 +158,10 @@ are not stored or retrievable (privacy, D28). The earlier 128-float
 embedding against a server-generated live embedding via cosine similarity (see
 §4 / security-model.md).
 
-### 2.3 Rollout and Backfill
+### 2.3 Rollout, Backfill, and Key Rotation
 
 Deploy encryption-aware code first, then encrypt existing rows with the same
-production key the API uses:
+production key or keyring the API uses:
 
 ```bash
 cd backend
@@ -168,6 +175,24 @@ updates if it finds a bad row, leaves `face_embedding_version` unchanged, and
 exits non-zero if any plaintext rows remain. `--verify-only` performs the
 plaintext count without writing. See [runbooks.md](../operations/runbooks.md)
 Runbook 8 for the operational procedure.
+
+For key rotation, keep all key versions needed by stored rows in
+`FACE_EMBEDDING_ENCRYPTION_KEYS` and select the destination version with
+`FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`, then rewrap and verify:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli --batch-size 100
+PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli --verify-only
+```
+
+Rotation authenticates each row with its recorded key version, commits
+id-ordered batches using compare-and-swap updates, preserves
+`face_embedding_version`, and refuses plaintext rows (backfill them first).
+`--verify-only` reports per-version counts and exits non-zero while any
+plaintext or non-active-version rows remain. Restart API instances with both
+old and new keys still configured to clear the five-minute process-local
+embedding cache before retiring old keys, and retain retired keys for database
+backup restores. See [Runbook 9](../operations/runbooks.md#runbook-9-rotate-face-embedding-encryption-keys).
 
 ### 2.4 Supporting Columns
 
@@ -253,9 +278,9 @@ revoke path it was contrasted with.
 When `face_embedding IS NULL`, the scan is refused before liveness runs:
 `AttendanceService._require_face_enrollment` raises 403 `face_not_enrolled`.
 Stored bytes are decrypted and format-validated before stub checks,
-deserialization, and the durable attempt counter: a missing/wrong key,
-tampered/transplanted ciphertext, unsupported envelope/key version, or unknown
-format (including legacy JSON stubs) fails closed with 503
+deserialization, and the durable attempt counter: a missing key or missing key
+version, tampered/transplanted ciphertext, unsupported envelope version, or
+unknown format (including legacy JSON stubs) fails closed with 503
 `face_embedding_unavailable`, is logged, leaves the stored row untouched, and
 consumes no attempt. Re-enrollment is required for an unenrolled student; there
 is no liveness-only path.
@@ -316,9 +341,9 @@ the live embedding server-side from `live_face_image` via MobileFaceNet
 (landmark fallback). When the image is absent it accepts the client-supplied
 `live_face_embedding` as a fallback. It then computes
 `cosine_similarity(ref_emb, live_emb)`. The resulting score drives the bands in
-§4.3. A missing/wrong key or tampered/unsupported blob returns 503
-`face_embedding_unavailable` without consuming an attempt. The image is
-client-captured, so the server cannot verify its provenance.
+§4.3. Missing key material for the stored key version or a tampered/unsupported
+blob returns 503 `face_embedding_unavailable` without consuming an attempt.
+The image is client-captured, so the server cannot verify its provenance.
 
 ### 4.3 Score Bands & Outcomes
 
@@ -338,8 +363,9 @@ Thresholds are configurable via environment variables:
 | `FACE_MATCH_THRESHOLD`   | `0.70`  | Score at or above which the computed similarity auto-passes |
 | `FACE_REVIEW_BAND_LOW`   | `0.65`  | Lower bound of the review band                         |
 | `FACE_EMBEDDING_VERSION` | `1`     | Embedding format version (for future model migrations) |
-| `FACE_EMBEDDING_ENCRYPTION_KEY` | — | Base64 32-byte at-rest key; required when `DEBUG=false` |
-| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | `1` | Active envelope key version |
+| `FACE_EMBEDDING_ENCRYPTION_KEY` | — | Legacy single base64 32-byte at-rest key; used when no keyring is configured |
+| `FACE_EMBEDDING_ENCRYPTION_KEYS` | _(unset)_ | Optional JSON map of key versions to base64 32-byte keys; authoritative when non-empty |
+| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | `1` | Active envelope key version; must exist in the keyring when configured |
 
 ### 4.4 Offline Verification (D30)
 
@@ -429,7 +455,7 @@ format failures and 404 `face_embedding_not_found` on a missing row.
 | Sibling confusion  | **Partially mitigated** | Server-side matching now runs, but no PAD CNN; twin separation remains an accepted risk (D31). |
 | Photo/video replay | Partially mitigated   | The fixed blink + turn challenge raises the cost of casual replay, but the evidence is client-asserted; a modified client can forge it. Video replay remains a theoretical vector (acknowledged).                          |
 | Model staleness    | Implemented           | Enrollment now generates a real 512-d embedding (MobileFaceNet ONNX, landmark fallback). If the model or algorithm changes, bump `FACE_EMBEDDING_VERSION` and re-enroll the roster. |
-| Key rotation       | Out of scope (v1)     | One active `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`; envelopes with another key version fail closed. Rotating or losing the key requires a future re-wrap tool or re-enrollment. |
+| Key rotation       | **Implemented** | A versioned keyring reads old and active keys; new writes use the active version. Run `features.face_enrollment.rotation_cli` to rewrap older envelopes in batches and verify remaining versions. Retain old keys for backup restores; see [Runbook 9](../operations/runbooks.md#runbook-9-rotate-face-embedding-encryption-keys). |
 
 ---
 

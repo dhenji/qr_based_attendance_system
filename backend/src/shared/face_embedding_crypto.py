@@ -6,13 +6,14 @@ the ciphertext to the student row id through AEAD associated data, so a blob
 cannot be moved from one student to another without failing authentication.
 
 Legacy plaintext `FACEEMB1` rows remain readable during rollout; new writes
-always use the encrypted envelope. Every operation requires a configured
-`FACE_EMBEDDING_ENCRYPTION_KEY`, including legacy reads, so a deployment without
-a usable key fails closed instead of silently accepting plaintext.
+always use the encrypted envelope. Reads select a key from the configured
+versioned keyring, or the backward-compatible single-key setting. A usable key
+is required even for legacy reads, so a deployment without one fails closed
+instead of silently accepting plaintext.
 
-Key rotation is intentionally out of scope for this format version: one
-configured key version is active, and envelopes carrying a different key
-version are rejected rather than attempted with the wrong key.
+The configured keyring supports reads of historical key versions while one
+active version is used for new writes. Operators retain older keys until stored
+rows and backup-restore requirements no longer need them.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import struct
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pydantic import SecretStr
 
 from core.config import Settings, get_settings
 
@@ -54,7 +56,7 @@ class FaceEmbeddingKeyError(FaceEmbeddingCryptoError):
 
 
 class FaceEmbeddingKeyVersionError(FaceEmbeddingCryptoError):
-    """An envelope names a key version other than the configured one."""
+    """An envelope names a key version absent from the configured keyring."""
 
 
 class FaceEmbeddingDecryptError(FaceEmbeddingCryptoError):
@@ -65,38 +67,73 @@ class FaceEmbeddingFormatError(FaceEmbeddingCryptoError):
     """The stored blob is not a supported plaintext or encrypted format."""
 
 
-def load_face_embedding_key(settings: Settings | None = None) -> tuple[bytes, int]:
-    """Return the configured 32-byte key and its positive version."""
+def load_face_embedding_key(
+    settings: Settings | None = None,
+    *,
+    version: int | None = None,
+) -> tuple[bytes, int]:
+    """Return the active key, or the configured key for a stored version.
+
+    A non-empty versioned keyring is authoritative. When no keyring is
+    configured, the legacy single-key setting remains the active key and can
+    decrypt only envelopes with its configured version.
+    """
 
     cfg = settings or get_settings()
-    raw_value = getattr(cfg, "face_embedding_encryption_key", "") or ""
-    raw = raw_value.strip()
-    if not raw:
-        raise FaceEmbeddingKeyError("FACE_EMBEDDING_ENCRYPTION_KEY is not configured")
-
-    try:
-        key = base64.b64decode(raw, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise FaceEmbeddingKeyError(
-            "FACE_EMBEDDING_ENCRYPTION_KEY is not valid base64"
-        ) from exc
-
-    if len(key) != KEY_BYTES:
-        raise FaceEmbeddingKeyError(
-            f"FACE_EMBEDDING_ENCRYPTION_KEY must decode to {KEY_BYTES} bytes"
-        )
-
-    version = getattr(cfg, "face_embedding_encryption_key_version", 0)
+    active_version = getattr(cfg, "face_embedding_encryption_key_version", 0)
     if (
-        isinstance(version, bool)
-        or not isinstance(version, int)
-        or not 1 <= version <= 0xFFFFFFFF
+        isinstance(active_version, bool)
+        or not isinstance(active_version, int)
+        or not 1 <= active_version <= 0xFFFFFFFF
     ):
         raise FaceEmbeddingKeyError(
             "FACE_EMBEDDING_ENCRYPTION_KEY_VERSION must be a positive 32-bit integer"
         )
 
-    return key, version
+    target_version = active_version if version is None else version
+    if (
+        isinstance(target_version, bool)
+        or not isinstance(target_version, int)
+        or not 1 <= target_version <= 0xFFFFFFFF
+    ):
+        raise FaceEmbeddingKeyVersionError("invalid face embedding key version")
+
+    configured_keys = getattr(cfg, "face_embedding_encryption_keys", None) or {}
+    if configured_keys:
+        raw_value = configured_keys.get(target_version)
+        if raw_value is None:
+            if target_version == active_version:
+                raise FaceEmbeddingKeyError(
+                    "active face embedding key version is missing from "
+                    "FACE_EMBEDDING_ENCRYPTION_KEYS"
+                )
+            raise FaceEmbeddingKeyVersionError(
+                f"face embedding key version {target_version} is not configured"
+            )
+        setting_name = f"FACE_EMBEDDING_ENCRYPTION_KEYS[{target_version}]"
+    else:
+        if target_version != active_version:
+            raise FaceEmbeddingKeyVersionError(
+                f"face embedding key version {target_version} is not configured"
+            )
+        raw_value = getattr(cfg, "face_embedding_encryption_key", "") or ""
+        setting_name = "FACE_EMBEDDING_ENCRYPTION_KEY"
+
+    raw = (
+        raw_value.get_secret_value() if isinstance(raw_value, SecretStr) else raw_value
+    ).strip()
+    if not raw:
+        raise FaceEmbeddingKeyError(f"{setting_name} is not configured")
+
+    try:
+        key = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise FaceEmbeddingKeyError(f"{setting_name} is not valid base64") from exc
+
+    if len(key) != KEY_BYTES:
+        raise FaceEmbeddingKeyError(f"{setting_name} must decode to {KEY_BYTES} bytes")
+
+    return key, target_version
 
 
 def is_encrypted_embedding(blob: bytes | bytearray | memoryview | None) -> bool:
@@ -115,6 +152,26 @@ def is_legacy_plaintext_embedding(
     if blob is None:
         return False
     return bytes(blob).startswith(HEADER_MAGIC)
+
+
+def face_embedding_key_version(stored: bytes) -> int:
+    """Return the key version in a supported encrypted envelope header."""
+
+    if not isinstance(stored, bytes) or not stored.startswith(ENVELOPE_MAGIC):
+        raise FaceEmbeddingFormatError("stored embedding is not an encrypted envelope")
+    if len(stored) < _ENVELOPE_HEADER.size + TAG_BYTES:
+        raise FaceEmbeddingFormatError("encrypted embedding envelope is truncated")
+
+    _magic, envelope_version, key_version, _nonce = _ENVELOPE_HEADER.unpack_from(stored)
+    if envelope_version != ENVELOPE_VERSION:
+        raise FaceEmbeddingFormatError(
+            f"unsupported face embedding envelope version {envelope_version}"
+        )
+    if key_version == 0:
+        raise FaceEmbeddingKeyVersionError(
+            "face embedding key version must be positive"
+        )
+    return key_version
 
 
 def _validate_plaintext(plaintext: bytes) -> None:
@@ -178,23 +235,13 @@ def decrypt_face_embedding(
     Unknown formats and authentication failures raise without modifying data.
     """
 
-    key, configured_version = load_face_embedding_key(settings)
-
     if not isinstance(stored, bytes):
         raise FaceEmbeddingFormatError("stored embedding is not bytes")
 
     if stored.startswith(ENVELOPE_MAGIC):
-        if len(stored) < _ENVELOPE_HEADER.size + TAG_BYTES:
-            raise FaceEmbeddingFormatError("encrypted embedding envelope is truncated")
-        _magic, version, key_version, nonce = _ENVELOPE_HEADER.unpack_from(stored)
-        if version != ENVELOPE_VERSION:
-            raise FaceEmbeddingFormatError(
-                f"unsupported face embedding envelope version {version}"
-            )
-        if key_version != configured_version:
-            raise FaceEmbeddingKeyVersionError(
-                "face embedding key version does not match the configured version"
-            )
+        key_version = face_embedding_key_version(stored)
+        key, _ = load_face_embedding_key(settings, version=key_version)
+        _magic, _version, _key_version, nonce = _ENVELOPE_HEADER.unpack_from(stored)
         header = stored[: _ENVELOPE_HEADER.size]
         try:
             plaintext = AESGCM(key).decrypt(
@@ -214,8 +261,11 @@ def decrypt_face_embedding(
         return plaintext
 
     # Pre-encryption rows are accepted only in the exact shipped plaintext
-    # format; arbitrary bytes must not be mistaken for a legacy embedding.
+    # format; arbitrary bytes must not be mistaken for a legacy embedding. Keep
+    # requiring an active key for these rows, matching the original rollout
+    # contract and ensuring a production deployment has encryption configured.
     if stored.startswith(HEADER_MAGIC):
+        load_face_embedding_key(settings)
         _validate_plaintext(stored)
         return stored
 

@@ -246,15 +246,18 @@
 
 4. **Server stores the enrollment:**
    - It generates a real 512-d FACEEMB1 embedding (MobileFaceNet ONNX, landmark fallback)
-   - The embedding is AES-256-GCM encrypted with the production
-     `FACE_EMBEDDING_ENCRYPTION_KEY` and stored as a `FACEENC1` envelope in
-     `students.face_embedding` (BYTEA) — never plaintext
+   - The embedding is AES-256-GCM encrypted with the active face-embedding
+     key (legacy `FACE_EMBEDDING_ENCRYPTION_KEY` or
+     `FACE_EMBEDDING_ENCRYPTION_KEYS` with
+     `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`) and stored as a `FACEENC1`
+     envelope in `students.face_embedding` (BYTEA) — never plaintext
    - `face_embedding_version` is incremented and `face_enrolled_at` updated
 
-   If enrollment returns 503 `face_embedding_unavailable`, check that
-   `FACE_EMBEDDING_ENCRYPTION_KEY` is a valid base64 32-byte key in the API
-   environment and inspect logs. Do **not** clear the row or ask the student to
-   re-enroll until the key issue is ruled out.
+   If enrollment returns 503 `face_embedding_unavailable`, check the
+   face-embedding key/keyring configuration (`FACE_EMBEDDING_ENCRYPTION_KEYS`
+   or legacy `FACE_EMBEDDING_ENCRYPTION_KEY`, active key version) and inspect
+   logs. Do **not** clear the row or ask the student to re-enroll until the key
+   issue is ruled out.
 
 5. **If re-enrollment is for a different student** (replace old enrollment):
    - The new embedding supersedes the old blob
@@ -514,14 +517,16 @@ verify that no plaintext rows remain.
 
 ### Preconditions
 
-- Encryption-aware backend deployed; `DEBUG=false` already fails boot if the
-  key is missing, so confirm the API is up with the production key set
-- `FACE_EMBEDDING_ENCRYPTION_KEY` (base64 32 bytes) and
-  `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` match the running API
+- Encryption-aware backend deployed; `DEBUG=false` already fails boot if no
+  usable single key or active keyring entry is configured
+- The active `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` and its key match the
+  running API (from `FACE_EMBEDDING_ENCRYPTION_KEYS` when configured, otherwise
+  from the legacy `FACE_EMBEDDING_ENCRYPTION_KEY`)
 - Database backed up (the backfill is idempotent, but a pre-change backup is
   prudent)
-- **Never** use a different key from the running API: the envelope key version
-  and key must match or reads fail closed
+- Do not change key material for an existing version; after keyring setup,
+  retain each version until all stored rows and backup-restore requirements are
+  handled (see Runbook 9)
 
 ### Steps
 
@@ -541,8 +546,8 @@ verify that no plaintext rows remain.
 
    ```bash
    cd backend
-   # ensure the shell exports the same FACE_EMBEDDING_ENCRYPTION_KEY /
-   # FACE_EMBEDDING_ENCRYPTION_KEY_VERSION / DATABASE_URL as the API
+   # ensure the shell loads the same face-embedding key/keyring,
+   # active FACE_EMBEDDING_ENCRYPTION_KEY_VERSION, and DATABASE_URL as the API
    PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli
    ```
 
@@ -559,9 +564,9 @@ verify that no plaintext rows remain.
 
 4. **If the CLI aborts on a bad row:** do not delete/overwrite the row or tell
    the student to re-enroll. Capture the CLI error, inspect the API logs, and
-   confirm the key/key version matches the one used at enrollment. A tampered
-   or transplant-check failure is an operational incident; restore from backup
-   if corruption is confirmed.
+   confirm the configured keyring contains the envelope version and that an
+   active write version is configured. A tampered or transplant-check failure
+   is an operational incident; restore from backup if corruption is confirmed.
 
 ### Verification
 
@@ -574,7 +579,121 @@ verify that no plaintext rows remain.
 
 ### Key-loss note
 
-Envelope v1 has one active key version and no online rotation path. Losing the
-key makes existing ciphertext undecryptable (fail closed); recovery requires a
-future re-wrap tool or controlled re-enrollment. Treat
-`FACE_EMBEDDING_ENCRYPTION_KEY` with the same care as `BACKUP_ENCRYPTION_KEY`.
+A row cannot be decrypted if its key version is absent from the configured
+keyring. Preserve retired keys in restricted secret storage for the lifetime of
+backups containing those rows, or restore such a backup to staging with its old
+key and rewrap it before serving traffic. Losing the only copy of a key makes
+its ciphertext unrecoverable; face re-enrollment is not a substitute for a
+verified database recovery plan. Protect every key like
+`BACKUP_ENCRYPTION_KEY`.
+
+---
+
+## Runbook 9: Rotate Face-Embedding Encryption Keys
+
+**Purpose:** Rewrap existing `FACEENC1` rows under a new active AES-256-GCM key
+without changing enrolled embeddings, student cache versions, or database
+schema. The CLI authenticates each row with its recorded key version and uses
+the existing student-ID AAD when it writes a fresh envelope.
+
+### Preconditions
+
+- Deploy keyring-capable code to every API instance before changing the active
+  version. A non-empty `FACE_EMBEDDING_ENCRYPTION_KEYS` JSON map is
+  authoritative; `FACE_EMBEDDING_ENCRYPTION_KEY` remains the compatibility path
+  when the keyring is unset or blank.
+- Back up the database and verify the backup before rotation.
+- Convert any legacy plaintext rows first using Runbook 8.
+- Key values are base64-encoded 32-byte secrets; never put real key material in
+  shell history or source control.
+- Before switching the active version or rewrapping, confirm the active version
+  exists in the keyring and all API instances use the same keyring and
+  `DATABASE_URL`.
+
+### Steps
+
+1. **Deploy keyring-capable code with the existing key still active.** For
+   example, the secret manager may provide a value shaped like this (use actual
+   secret values only in the secret manager):
+
+   ```text
+   FACE_EMBEDDING_ENCRYPTION_KEYS={"1":"<base64-key-v1>"}
+   FACE_EMBEDDING_ENCRYPTION_KEY_VERSION=1
+   ```
+
+   Keep the legacy single-key setting during a rolling code upgrade so older
+   application instances continue to read and write version 1.
+
+2. **Add the new key to every instance's keyring, but keep version 1 active.**
+   Roll the configuration across all keyring-capable API instances:
+
+   ```text
+   FACE_EMBEDDING_ENCRYPTION_KEYS={"1":"<base64-key-v1>","2":"<base64-key-v2>"}
+   FACE_EMBEDDING_ENCRYPTION_KEY_VERSION=1
+   ```
+
+   All instances still write version 1, but are now able to read both versions.
+   Do not proceed until every instance has this keyring.
+
+3. **Switch the active write version to 2** across the API fleet while keeping
+   both keys in the ring. During this rollout, instances configured with active
+   version 1 and those configured with active version 2 can both read either
+   version. Wait until every instance reports the new configuration before
+   starting the rewrap.
+
+4. **Rewrap old-version rows** using the same environment and database as the
+   API. Run from `backend/`:
+
+   ```bash
+   PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli \
+     --batch-size 100
+   ```
+
+   The CLI authenticates each envelope before writing, commits in bounded
+   batches, uses compare-and-swap updates so a concurrent enrollment or revoke
+   is not overwritten, preserves `face_embedding_version`, and can be safely
+   rerun after interruption. If a batch fails, retain all keys and fix the
+   reported configuration/data issue before retrying. It refuses to rotate
+   plaintext rows; run the existing backfill first.
+
+5. **Verify all stored rows** with the same keyring:
+
+   ```bash
+   PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli \
+     --verify-only
+   ```
+
+   Exit code `0` means all encrypted rows authenticate and use the active key
+   version, with `plaintext_remaining=0`. The output reports counts by key
+   version. Missing historical keys, tampering, or unsupported formats fail
+   closed and return non-zero without overwriting the offending row.
+
+6. **Clear process-local ciphertext caches before removing the old key.** After
+   successful verification, restart all API instances while both versions are
+   still configured. This clears the five-minute face-embedding cache, which
+   may still contain envelopes read before rewrap.
+
+7. **Retire the old key from API runtime configuration** only after all stored
+   rows use the active version and the cache-clearing restart is complete. Keep
+   the retired key in restricted archival storage for retained database backups
+   that contain old-version embeddings. When restoring such a backup, configure
+   the required historical keys in the keyring in staging, restore, run this
+   rotation CLI toward the current active version, verify, then promote the
+   restored DB.
+
+### Verification
+
+- [ ] Every API instance runs keyring-capable code before active-version change
+- [ ] `rotation_cli --verify-only` exits `0`; output contains no non-active key
+      versions and `plaintext_remaining=0`
+- [ ] Existing scans and student embedding pulls succeed after rewrap
+- [ ] `face_embedding_version` is unchanged by key rotation
+- [ ] Backup restoration guidance and retired-key retention are followed
+
+### Security notes
+
+- Never reuse a key version for different key material.
+- Keep the old key available to API instances until rewrap and cache clearing
+  are complete; remove it from runtime only after verification.
+- Rotation protects the current database after rewrap. It cannot revoke
+  ciphertext copies already obtained together with a compromised old key.

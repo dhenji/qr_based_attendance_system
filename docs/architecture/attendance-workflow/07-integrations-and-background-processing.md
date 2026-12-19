@@ -9,10 +9,13 @@
   `embedding_from_base64`, `is_stub_embedding`.
 - `shared/face_embedding_crypto.py` — AES-256-GCM `FACEENC1` envelope
   (`encrypt_face_embedding`/`decrypt_face_embedding`, student-id AAD, fresh
-  nonce per write). Enrollment encrypts before storing; scan and the student
-  pull decrypt first; legacy plaintext `FACEEMB1` rows remain readable until
-  the backfill CLI converts them. Missing/wrong keys or corrupt envelopes
-  return 503 `face_embedding_unavailable`.
+  nonce per write). Reads select the envelope key version from the configured
+  keyring (or legacy single key) and writes use the active version. Enrollment
+  encrypts before storing; scan and the student pull decrypt first; legacy
+  plaintext `FACEEMB1` rows remain readable until the backfill CLI converts
+  them, and `features.face_enrollment.rotation_cli` rewraps old key versions.
+  Missing key material/versions or corrupt envelopes return 503
+  `face_embedding_unavailable`.
 - Enrollment gate: `student.face_embedding is None` → 403 `face_not_enrolled`.
   Non-null stored bytes are decrypted and format-validated before stub checks
   and deserialization; decryption/unknown-format failures raise 503

@@ -50,8 +50,9 @@
 | `FACE_MATCH_THRESHOLD`           | Yes      | `0.7`                      | Cosine-similarity pass threshold for server-side face matching (review band 0.65–0.70) |
 | `FACE_REVIEW_BAND_LOW`           | Yes      | `0.65`                     | Lower bound of the manual-review band                         |
 | `FACE_EMBEDDING_VERSION`         | Yes      | `1`                        | Embedding format version                                      |
-| `FACE_EMBEDDING_ENCRYPTION_KEY`  | Yes      | `openssl rand -base64 32`  | Base64-encoded 32-byte AES-256-GCM key for face embeddings at rest; **separate from `BACKUP_ENCRYPTION_KEY`**; required when `DEBUG=false` (malformed values fail boot). Debug may boot empty but biometric endpoints fail closed |
-| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | Yes | `1`                    | Active envelope key version; one key version at a time (rotation out of scope for v1) |
+| `FACE_EMBEDDING_ENCRYPTION_KEY`  | If no keyring | `openssl rand -base64 32` | Legacy base64 32-byte AES-256-GCM key for face embeddings; **separate from `BACKUP_ENCRYPTION_KEY`** |
+| `FACE_EMBEDDING_ENCRYPTION_KEYS` | Recommended for rotation | _(unset)_ | Optional JSON map of envelope versions to base64 32-byte keys; authoritative when non-empty |
+| `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` | Yes | `1` | Active envelope version; must exist in the keyring when configured. Production must provide a key or keyring |
 | `DEFAULT_PRESENT_WINDOW_MINUTES` | Yes      | `5`                        | Course default                                                |
 | `DEFAULT_LATE_WINDOW_MINUTES`    | Yes      | `10`                       | Course default                                                |
 | `INSTITUTION_TIMEZONE`           | Yes      | `UTC`                      | zoneinfo name for class times, session scheduling, Today's Schedule, and the student timetable. An unknown one logs a warning and falls back to UTC |
@@ -252,8 +253,9 @@ logins/min and 15 OTP failures/5 min **deployment-wide**. The per-email caps
 | Item                   | Check                                                        |
 | ---------------------- | ------------------------------------------------------------ |
 | `FACE_MATCH_THRESHOLD` | Set to `0.7` (default); pass threshold for server-side cosine similarity (review band 0.65–0.70) |
-| Embedding encryption   | **Implemented** — new writes store an AES-256-GCM `FACEENC1` envelope (`FACE_EMBEDDING_ENCRYPTION_KEY`, base64 32 bytes, distinct from the backup key). Verify the key is present via `fly secrets list`; after deploying encryption-aware code, from `backend/` run `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` to encrypt any legacy plaintext rows, then re-run with `--verify-only` and confirm `plaintext_remaining=0` |
-| Decryption failures    | Missing/wrong key, tampered/transplanted ciphertext, or unsupported envelope returns 503 `face_embedding_unavailable`, is logged, and does not consume a scan attempt or overwrite the stored bytes |
+| Embedding encryption   | **Implemented** — new writes store an AES-256-GCM `FACEENC1` envelope under the active key version (`FACE_EMBEDDING_ENCRYPTION_KEYS` keyring, or legacy `FACE_EMBEDDING_ENCRYPTION_KEY`; base64 32 bytes, distinct from the backup key). Verify secrets with `fly secrets list`; after deploying encryption-aware code, from `backend/` run `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` to encrypt any legacy plaintext rows, then re-run with `--verify-only` and confirm `plaintext_remaining=0` |
+| Key rotation           | Versioned keyring reads retained versions while writes use the active version; `features.face_enrollment.rotation_cli` rewraps and verifies rows. Follow [Runbook 9](../operations/runbooks.md#runbook-9-rotate-face-embedding-encryption-keys) for staged rollout, cache-clearing restart, and backup-restore key retention |
+| Decryption failures    | Missing key or missing key version, tampered/transplanted ciphertext, or unsupported envelope returns 503 `face_embedding_unavailable`, is logged, and does not consume a scan attempt or overwrite the stored bytes |
 | Version gating         | Student device downloads embedding only when version changes |
 
 ### Verification
@@ -378,7 +380,7 @@ psql "$PGURL" -c \
 | Backup cron configured  | `BACKUP_CRON="0 3 * * *"` (an hour after the 02:00 risk batch) |
 | Cron owner              | Crons run **in the API process**. `SCHEDULER_ENABLED=false` hands them to an external scheduler instead |
 | Retention pruning       | Runs after backup (30 daily, 12 monthly)                |
-| Encryption key rotation | Documented procedure in runbook 6                       |
+| Backup key rotation     | Documented procedure in runbook 6                       |
 | `pg_dump` present       | The image needs `postgresql-client`, or the nightly backup fails with `backup_failed` |
 | Decrypt helper          | `features.system.backup_cli` ships under `src/`; run it with `PYTHONPATH=src` and `BACKUP_ENCRYPTION_KEY` |
 | Encryption dependency   | `cryptography` installs from `requirements.txt`; the pipeline does not need an `openssl` binary |

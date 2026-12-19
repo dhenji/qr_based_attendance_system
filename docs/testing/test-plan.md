@@ -114,9 +114,11 @@
 > **Current build:** the endpoint validates content, size, and image format via
 > `shared/face_quality.py` (six quality gates), generates a real 512-d
 > `FACEEMB1` embedding (MobileFaceNet ONNX, landmark fallback), and stores it
-> AES-256-GCM encrypted in a `FACEENC1` envelope (ADR-101). Missing/wrong keys
-> and unreadable envelopes return 503 `face_embedding_unavailable` without
-> overwriting the stored row.
+> AES-256-GCM encrypted in a `FACEENC1` envelope (ADR-101). A versioned keyring
+> reads retained key versions and the rotation CLI rewraps older envelopes to
+> the active version (ADR-104). Missing key material/versions and unreadable
+> envelopes return 503 `face_embedding_unavailable` without overwriting the
+> stored row.
 
 | #      | Decision IDs | Case                                    | Preconditions                       | Steps                                                                       | Expected Result                                                                                                                 |
 | ------ | ------------ | --------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
@@ -330,6 +332,7 @@
 | SEC-12 | Missing browser hardening | ADR-097 | Security headers and nonce CSP on the shell | Any frontend page; API origin configured | Request `/admin` and inspect headers; exercise login/theme/map/captcha in a browser | CSP nonce matches inline scripts, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, `X-Robots-Tag: noindex`, and production HTTPS HSTS; the HMR websocket and dev-only loopback fallback origins are absent from the production CSP. Header assertions automated in `frontend/src/hooks.server.test.ts`; nonce generation and asset loading verified by a production build and the manual browser smoke test |
 | SEC-13 | Public API exploration | ADR-097 | Production API docs are disabled | `DEBUG=false` deployment | Request `/docs`, `/redoc`, `/openapi.json` | All three return 404; with `DEBUG=true` they return 200. Automated in `backend/src/tests/test_security_headers.py` |
 | SEC-14 | Offline queue at-rest exposure | T13, ADR-102 | Steal or tamper queued IndexedDB scan payloads | Pending scan in `attendance_queue`; copy ciphertext to another row id/type or flip bytes | Inspect IndexedDB; read/migrate/retry row | Stored payload is an AES-256-GCM envelope (`{ v: 1, iv, ciphertext }`) under the non-extractable device key with a fresh 12-byte IV per write; only retry/display metadata is plaintext; AAD binds the row id+type so copied/tampered ciphertext fails authentication, keeps the ciphertext intact, marks the row rejected (`queue_decryption_failed`/`queue_crypto_unavailable`), and exposes only a placeholder payload for Retry/Discard; legacy plaintext rows migrate on decode/update. Automated in `frontend/src/lib/features/sync/deviceCrypto.test.ts`, `queueCrypto.test.ts`, and `service.encryption.test.ts`. |
+| SEC-15 | Face-embedding key lifecycle | D28/T9, ADR-101, ADR-104 | Rotate the active server encryption key without re-enrollment | Rows encrypted under old and active key versions; versioned keyring configured | Verify, run batched rewrap, interrupt/rerun, and verify again; exercise missing key, tampering, and concurrent row change | Reads authenticate each configured version; writes use the active version; rewrap gives old rows fresh nonces, preserves student-ID AAD and `face_embedding_version`, skips active rows, and uses compare-and-swap so changed rows are not overwritten. Interrupted batches resume safely; verify reports per-version counts and non-zero status while old-version or plaintext rows remain. Automated in `backend/src/tests/shared/test_face_embedding_crypto.py`, `backend/src/tests/features/face_enrollment/test_rotation.py`, `test_backfill_cli.py`, and `test_config_face_embedding_encryption.py`. |
 
 ---
 
@@ -416,7 +419,7 @@ and [ADR-094](../project/decision-log.md).
 
 | Job | Command | Runs against | Fails on |
 | --- | --- | --- | --- |
-| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1269 cases |
+| `backend` | `python -m pytest src/tests -q` | in-memory SQLite | any of the 1295 cases |
 | `migrations` | `alembic upgrade head && alembic check` | `postgres:16-alpine` service | a model and the revision chain disagreeing |
 | `frontend` | `npm ci && npm run check && npm run test:coverage && npm run build` | — | a svelte-check *error* (warnings pass), a failing Vitest case, a coverage-threshold miss, or a build error |
 | `lint` | `ruff check . && ruff format --check .` (from `backend/`) | — | a lint violation or formatting drift |

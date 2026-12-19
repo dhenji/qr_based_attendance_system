@@ -5,11 +5,12 @@ Run from ``backend/`` (the module lives under ``src``)::
     PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli
     PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli --verify-only
 
-The key comes from ``FACE_EMBEDDING_ENCRYPTION_KEY`` and must be the same key
-the API uses. ``--verify-only`` only checks that zero legacy plaintext rows
-remain and exits non-zero when any are left. A normal run encrypts plaintext
-rows in batches, skips and validates already-encrypted rows, then performs the
-same verification pass.
+The key comes from the same configuration as the API: either the legacy
+``FACE_EMBEDDING_ENCRYPTION_KEY`` setting or the active version in
+``FACE_EMBEDDING_ENCRYPTION_KEYS``. ``--verify-only`` checks that zero legacy
+plaintext rows remain and exits non-zero when any are left. A normal run
+encrypts plaintext rows in batches, skips and validates already-encrypted rows,
+then performs the same verification pass.
 """
 
 from __future__ import annotations

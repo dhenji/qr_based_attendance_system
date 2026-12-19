@@ -26,6 +26,7 @@ from shared.face_embedding_crypto import (
     FaceEmbeddingKeyVersionError,
     decrypt_face_embedding,
     encrypt_face_embedding,
+    face_embedding_key_version,
     is_encrypted_embedding,
     is_legacy_plaintext_embedding,
     load_face_embedding_key,
@@ -41,10 +42,15 @@ PLAINTEXT = serialize_embedding(
 _ENVELOPE_HEADER = struct.Struct(">8sBI12s")
 
 
-def _cfg(key: str = KEY_B64, version: int = 1) -> SimpleNamespace:
+def _cfg(
+    key: str = KEY_B64,
+    version: int = 1,
+    keys: dict[int, str] | None = None,
+) -> SimpleNamespace:
     return SimpleNamespace(
         face_embedding_encryption_key=key,
         face_embedding_encryption_key_version=version,
+        face_embedding_encryption_keys=keys or {},
     )
 
 
@@ -88,6 +94,44 @@ def test_key_version_is_written_and_checked() -> None:
     )
     with pytest.raises(FaceEmbeddingKeyVersionError):
         decrypt_face_embedding(blob, student_id=1, settings=_cfg(version=8))
+
+
+def test_keyring_reads_old_and_active_versions_and_writes_active() -> None:
+    keyring = {1: KEY_B64, 2: OTHER_KEY_B64}
+    version_one = _cfg(version=1, keys=keyring)
+    version_two = _cfg(version=2, key=KEY_B64, keys=keyring)
+
+    old_blob = encrypt_face_embedding(PLAINTEXT, student_id=1, settings=version_one)
+    new_blob = encrypt_face_embedding(PLAINTEXT, student_id=1, settings=version_two)
+
+    assert face_embedding_key_version(old_blob) == 1
+    assert face_embedding_key_version(new_blob) == 2
+    assert (
+        decrypt_face_embedding(old_blob, student_id=1, settings=version_two)
+        == PLAINTEXT
+    )
+    assert (
+        decrypt_face_embedding(new_blob, student_id=1, settings=version_one)
+        == PLAINTEXT
+    )
+    # The keyring, not a lingering legacy single-key setting, supplies the
+    # active key when both configuration forms are present.
+    assert load_face_embedding_key(version_two) == (bytes(range(1, 33)), 2)
+
+
+def test_keyring_missing_historical_version_fails_closed() -> None:
+    old_blob = encrypt_face_embedding(PLAINTEXT, student_id=1, settings=_cfg())
+    new_keyring_only = _cfg(version=2, keys={2: OTHER_KEY_B64})
+
+    with pytest.raises(FaceEmbeddingKeyVersionError):
+        decrypt_face_embedding(old_blob, student_id=1, settings=new_keyring_only)
+    with pytest.raises(FaceEmbeddingKeyVersionError):
+        load_face_embedding_key(new_keyring_only, version=1)
+
+
+def test_keyring_missing_active_version_fails_closed() -> None:
+    with pytest.raises(FaceEmbeddingKeyError):
+        load_face_embedding_key(_cfg(key="", version=2, keys={1: KEY_B64}))
 
 
 def test_wrong_key_fails_authentication() -> None:
