@@ -1,14 +1,16 @@
 # Models Used
 
-> **Implementation status (2026-12-17):** client-side MediaPipe liveness with
+> **Implementation status (2026-12-19):** client-side MediaPipe liveness with
 > server-side evidence grading ships, and face enrollment generates a real
 > embedding server-side via MobileFaceNet ONNX (InsightFace `w600k_mbf`,
 > 512-d) with a landmark-based fallback (`backend/src/shared/face_embedding_generator.py`).
 > The stored embedding is AES-256-GCM encrypted at rest in a `FACEENC1`
-> envelope (ADR-101); missing keys or unreadable envelopes fail closed with 503
+> envelope (ADR-101) under an active key version; a versioned keyring reads
+> retained key versions and the rotation CLI rewraps older envelopes (ADR-104).
+> Missing key material or versions and unreadable envelopes fail closed with 503
 > `face_embedding_unavailable`. Scan-time matching runs server-side via cosine
 > similarity against the decrypted stored embedding; `face_match_score` is no
-> longer client-asserted. See ADR-068, ADR-083, and ADR-101.
+> longer client-asserted. See ADR-068, ADR-083, ADR-101, and ADR-104.
 > This document catalogs every model the system relies on. Honest summary: **zero trained models are introduced for anti-spoofing** — the security core is pretrained landmark tracking plus geometric/statistical heuristics that run fully offline and produce auditable evidence. **Zero trained models are used for analytics in the MVP** — at-risk prediction starts as heuristic thresholds (env-configurable); ML (logistic regression) is a planned upgrade using the identical feature vector. The face embedding pipeline uses pretrained models exclusively; we train nothing.
 
 | Component                     | Model / Library                               | Type                                                              | Where it runs                  | Trained by us?      |

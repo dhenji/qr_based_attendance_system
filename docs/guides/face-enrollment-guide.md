@@ -8,13 +8,16 @@
 >
 > **Route**: `/admin/students` → **Enroll face** modal ([D28](../project/decision-log.md), [D43](../project/decision-log.md)). There is no dedicated `/admin/face-enrollment/{student_id}` page.
 
-> **Current build status (2026-12-17):** enrollment generates a real 512-d
+> **Current build status (2026-12-19):** enrollment generates a real 512-d
 > embedding (MobileFaceNet ONNX, landmark fallback) and stores it AES-256-GCM
-> encrypted at rest (`FACEENC1` envelope); scans decrypt it and compare the
-> server-generated live embedding via cosine similarity. A missing/wrong key or
-> unreadable envelope returns 503 `face_embedding_unavailable` and never asks
-> the student to re-enroll. See
-> [face-enrollment.md](../architecture/face-enrollment.md) §2.2 and ADR-101.
+> encrypted at rest (`FACEENC1` envelope) under the configured active key
+> version; scans decrypt it and compare the server-generated live embedding via
+> cosine similarity, and the rotation CLI rewraps older key versions without
+> re-enrollment. Missing key material, a missing key version, or an unreadable
+> envelope returns 503 `face_embedding_unavailable` and never asks the student
+> to re-enroll. See
+> [face-enrollment.md](../architecture/face-enrollment.md) §2.2 and ADR-101,
+> ADR-104.
 
 ---
 
@@ -44,15 +47,16 @@ envelope to `students.face_embedding`
 - **Version**: the `students.face_embedding_version` column increments on every
   upload (`FACE_EMBEDDING_VERSION`, currently `1`).
 - **Encryption**: The database blob is AES-256-GCM encrypted at rest
-  (`FACEENC1` envelope, server-side `FACE_EMBEDDING_ENCRYPTION_KEY`). The
-  student's browser caches a pulled copy with AES-GCM in IndexedDB.
+  (`FACEENC1` envelope, server-side face-embedding key/keyring). The student's
+  browser caches a pulled copy with AES-GCM in IndexedDB.
 
 > **Enrollment is required to scan.** The server refuses an unenrolled student
 > with 403 `face_not_enrolled`, and a scan compares the live embedding against
 > the stored enrollment. Because stored bytes are decrypted and validated before
-> stub checks, a missing/wrong key, tampered ciphertext, unsupported format, or
-> legacy non-`FACEEMB1` stub fails closed with 503 `face_embedding_unavailable`
-> without modifying the row. Students must be enrolled before their first scan.
+> stub checks, missing key material or key versions, tampered ciphertext,
+> unsupported format, or legacy non-`FACEEMB1` stubs fail closed with 503
+> `face_embedding_unavailable` without modifying the row. Students must be
+> enrolled before their first scan.
 
 ---
 
@@ -189,21 +193,26 @@ front, left, and right angles automatically.
 
 ### 5.3 Encryption
 
-- **Server at rest**: AES-256-GCM encrypted `FACEENC1` envelope with a
-  server-side key (`FACE_EMBEDDING_ENCRYPTION_KEY`, base64 32 bytes; required
-  when `DEBUG=false`, separate from the backup key). Legacy plaintext rows are
-  readable during rollout and converted by running the backfill CLI from
-  `backend/`:
-  `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli`
-  (re-run with `--verify-only` to confirm `plaintext_remaining=0`).
+- **Server at rest**: AES-256-GCM encrypted `FACEENC1` envelope. A legacy
+  single key (`FACE_EMBEDDING_ENCRYPTION_KEY`, base64 32 bytes) remains
+  supported; a non-empty versioned `FACE_EMBEDDING_ENCRYPTION_KEYS` JSON
+  keyring is authoritative and used for rotation, with
+  `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` selecting the active write key. A
+  usable single key or keyring is required when `DEBUG=false`, separate from
+  the backup key. Legacy plaintext rows are converted with
+  `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli`;
+  encrypted old-version rows are rewrapped with
+  `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli`.
+  See Runbooks 8 and 9 for verification and safe rollout steps.
 - **On device**: The cached copy is AES-GCM encrypted with a non-extractable
   device key.
 - **In transit**: HTTPS in production. The pull endpoint decrypts server-side
   and returns the `FACEEMB1` payload over TLS; the browser API shape is
   unchanged.
-- **Operational failure**: A missing/wrong key or tampered/unsupported stored
-  envelope returns 503 `face_embedding_unavailable` and is logged. It does not
-  ask the student to re-enroll and does not overwrite the stored template.
+- **Operational failure**: Missing key material, a missing key version, or a
+  tampered/unsupported stored envelope returns 503 `face_embedding_unavailable`
+  and is logged. It does not ask the student to re-enroll and does not overwrite
+  the stored template.
 
 ---
 
@@ -290,7 +299,7 @@ Use this script when explaining enrollment to students:
 | "No face detected" / "too many faces"    | Backend quality gate rejected the photo (detection/multiple faces) | Retake the named photo with one face centered and well lit |
 | "Image quality too low"                  | Backend quality gate (brightness/size/centering/sharpness/eyes) | Retake the named photo; improve lighting and hold still |
 | "Something went wrong. Please try again." (HTTP 500) | Unexpected server error; previously an `UnboundLocalError` in `FaceEnrollmentService.enroll_face` | Retry; if it persists, check server logs and the captured photo |
-| "Face services are temporarily unavailable." (HTTP 503, `face_embedding_unavailable`) | Server key missing/misconfigured or stored envelope failed authentication/decryption | Check `FACE_EMBEDDING_ENCRYPTION_KEY` on the API and process logs; do **not** re-enroll or clear the row. Retry after the key/configuration is fixed |
+| "Face services are temporarily unavailable." (HTTP 503, `face_embedding_unavailable`) | Server key/keyring missing or misconfigured, stored key version unavailable, or envelope failed authentication/decryption | Check `FACE_EMBEDDING_ENCRYPTION_KEYS` (or legacy `FACE_EMBEDDING_ENCRYPTION_KEY`), the active version, and API logs; do **not** re-enroll or clear the row. Retry after key configuration is fixed |
 | Legacy rows still plaintext after deploy | Encryption-aware code deployed before backfill | From `backend/`, run `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` with the production key, then `--verify-only` |
 
 ---
@@ -304,6 +313,7 @@ Use this script when explaining enrollment to students:
 | API: Check enrollment status | `GET /admin/face-enrollment/{student_id}`                          |
 | Student: Pull embedding      | `GET /student/me/face-embedding` (version-gated)                   |
 | Operator: Encrypt legacy rows | From `backend/`: `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.backfill_cli` |
+| Operator: Rewrap old key versions | From `backend/`: `PYTHONPATH=src .venv/bin/python -m features.face_enrollment.rotation_cli` |
 | Architecture docs            | [Face Enrollment Architecture](../architecture/face-enrollment.md) |
 
 ---

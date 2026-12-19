@@ -1,11 +1,11 @@
 # CS Contributions
 
-> **Implementation status (2026-12-17):** the offline liveness protocol is
+> **Implementation status (2026-12-19):** the offline liveness protocol is
 > partially implemented (IndexedDB queue + deferred server re-validation).
 > Nonce anti-replay and HMAC-signed evidence bundles are **not implemented**;
 > server-side face-embedding comparison and at-rest template encryption **are**
-> implemented (ADR-068, ADR-101), and offline queue payloads are encrypted at
-> rest with the device key (ADR-102). See C7.
+> implemented (ADR-068, ADR-101, ADR-104), and offline queue payloads are
+> encrypted at rest with the device key (ADR-102). See C7.
 
 This document states the project's contributions to computer science honestly. The framing is **systems and security-protocol engineering plus empirical evaluation** — not novel machine learning. The system uses zero trained models for anti-spoofing; liveness grading is built on open landmark tracking (MediaPipe Face Mesh) and geometric/statistical heuristics, chosen deliberately for offline capability, transparency, and auditability.
 
@@ -94,7 +94,7 @@ The contribution is the _grading protocol_ — deterministic, explainable and of
 
 This separates _what the protocol guarantees_ (replay, photo, distortion) from _what it cannot claim_ (biometric identity, twin separation) — a defensible, quantitative boundary.
 
-**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 101 test files and 1269 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
+**Status: none of this exists yet.** There is no corpus, no APCER/BPCER computation, and no replay-rejection metric. The harness it would run on does exist — `backend/src/tests/` is 102 test files and 1295 collected cases, pytest is configured, and CI runs it — so the gap is the corpus and the metric, not the infrastructure.
 
 Until it lands, the honest statement is that the liveness layers are **unmeasured**: this project cannot yet say what fraction of printed photos or screen replays it rejects, because it has never tried any.
 
@@ -150,17 +150,16 @@ The dashboard layers (descriptive: what happened, diagnostic: why, predictive: w
 ### What ships
 
 - **Enrollment**: `POST /admin/face-enrollment/{student_id}` takes the three photos — front, left, right (D43) — and gates each on non-empty content and a size cap, then decodes the bytes and runs the six quality gates. The enrollment is audited, the server-side cache is invalidated, and `face_embedding_version` is bumped so stale device copies cannot match.
-- **Storage shape**: `students.face_embedding` (BYTEA) holds a serialized 512-d MobileFaceNet embedding (`shared/face_embeddings.serialize_embedding`) wrapped in an AES-256-GCM `FACEENC1` envelope (`shared/face_embedding_crypto.py`), generated from the three photos. Legacy plaintext rows are readable during rollout and converted with the backfill CLI (`features.face_enrollment.backfill_cli`). The legacy 128-d JSON shape is superseded.
+- **Storage shape**: `students.face_embedding` (BYTEA) holds a serialized 512-d MobileFaceNet embedding (`shared/face_embeddings.serialize_embedding`) wrapped in an AES-256-GCM `FACEENC1` envelope (`shared/face_embedding_crypto.py`), generated from the three photos. Legacy plaintext rows are readable during rollout and converted with the backfill CLI (`features.face_enrollment.backfill_cli`); encrypted rows under older key versions are rewrapped by the rotation CLI (`features.face_enrollment.rotation_cli`). The legacy 128-d JSON shape is superseded.
 - **Enrollment has a UI**: the admin student page carries an enrollment modal — "Enroll face / Re-enroll face", three images (front, left, right) and an upload to `POST /admin/face-enrollment/{student_id}` (`routes/admin/students/+page.svelte`). Capture can be done by selecting three files from disk **or** via an in-browser live camera flow that guides the operator through the three angles and auto-captures aligned frames (`features/admin/enrollment/FaceEnrollmentCamera.svelte`). The client now runs brightness, sharpness, and eyes-open checks in addition to alignment; the backend re-validates every upload.
 - **Distribution is pull-on-login** (D29): `GET /student/me/face-embedding?current_version=N` decrypts and returns the blob when the client's copy is stale, 204 when it is current, and 404 `face_embedding_not_found` when there is no enrollment. The client caches it in IndexedDB, encrypted with an AES-GCM key generated on the device and stored as a non-extractable `CryptoKey` — the ciphertext alone is not enough to decrypt it, and the same `face-device-key` record now encrypts queued offline scan payloads (`sync/deviceCrypto.ts`, ADR-102). No push or WebSocket infrastructure.
 - **Revocation**: archiving a student clears the blob, bumps the version, and invalidates the server cache (`StudentService.archive`), so an archived identity cannot stay matchable; re-enrollment supersedes the old vectors; and admins can now revoke an enrollment directly via `DELETE /admin/face-enrollment/{student_id}`, which clears the blob, nulls `face_enrolled_at`, bumps the version, and invalidates the cache. The version bump tells every device to drop its copy.
-- **Biometric template protection now ships end to end.** Enrollment generates a real 512-d embedding via `shared/face_embedding_generator.generate_embedding_from_images` (MobileFaceNet ONNX, landmark fallback) after six server-side quality gates. New writes store an AES-256-GCM `FACEENC1` envelope (fresh nonce, key version, student-id AAD) keyed by `FACE_EMBEDDING_ENCRYPTION_KEY`; missing/wrong keys or tampered/transplanted envelopes fail closed with 503 `face_embedding_unavailable` and never overwrite stored bytes. Legacy plaintext rows remain readable until the backfill CLI converts them.
+- **Biometric template protection now ships end to end.** Enrollment generates a real 512-d embedding via `shared/face_embedding_generator.generate_embedding_from_images` (MobileFaceNet ONNX, landmark fallback) after six server-side quality gates. New writes store an AES-256-GCM `FACEENC1` envelope (fresh nonce, key version, student-id AAD) under the active face-embedding key; a versioned keyring reads retained key versions and `rotation_cli` rewraps older envelopes without changing enrollment versions. Missing keys or tampered/transplanted envelopes fail closed with 503 `face_embedding_unavailable` and never overwrite stored bytes. Legacy plaintext rows remain readable until the backfill CLI converts them.
 - **Similarity comparison ships.** `submit_scan` decrypts the stored envelope before the durable attempt counter, generates a live embedding and compares it via `cosine_similarity`; the resulting score drives the pass/review/fail bands. `face_match_score` is no longer client-asserted.
 
 ### What is not built yet
 
 - **Offline local compare** — explicitly deferred in the client (D30); comparison runs server-side on sync.
-- **Key rotation tooling** — envelope v1 supports one active key version; a wrong/mismatched key fails closed.
 
 ---
 

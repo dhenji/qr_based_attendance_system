@@ -22,7 +22,7 @@
 | T6  | **Token theft** — JWT stolen                               | High     | Short-lived JWTs (15 min access, 7 day refresh). MFA available via TOTP, revocable by the user. Argon2id for password hashing. Account lockout after failed attempts. Revocation is coarse: a per-account `token_version` bump (logout, password change/reset, MFA disable) invalidates every outstanding token — see *Password & Account Security*. | D32                                      |
 | T7  | **Session code brute-force**                               | Medium   | HMAC-derived 8-char codes from a server-only secret. 62^8 ≈ 2.18 × 10^14 possibilities. The verify endpoint is rate-limited at 10 attempts/min per IP (`VERIFY_CODE_RATE_LIMIT_*`, `student/router.py`). Codes expire with the session. | D18 |
 | T8  | **Offline scan manipulation** — modify `scanned_at`        | Medium   | Server compares `scanned_at` against `session.expires_at`. Expired → `rejected` with reason `session_expired`. Client timestamp is untrusted input.                                                                                 | D16                                      |
-| T9  | **Embedding theft from device or database**                | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server rows are AES-256-GCM encrypted (`FACEENC1` envelope, fresh nonce per write, key version, student-id AAD) with `FACE_EMBEDDING_ENCRYPTION_KEY`; missing/wrong keys and tampered ciphertext fail closed with 503. Legacy plaintext rows are readable only during rollout and converted by the backfill CLI. | D28, ADR-101                             |
+| T9  | **Embedding theft from device or database**                | Medium   | Client cache encrypted at rest in IndexedDB via WebCrypto AES-GCM with a device-generated non-extractable key. Server rows use AES-256-GCM `FACEENC1` envelopes (fresh nonce, key version, student-id AAD); a versioned keyring reads retained key versions while writes use the active key. Missing keys and tampering fail closed with 503. Legacy plaintext rows are converted by the backfill CLI; older encrypted versions are rewrapped by the rotation CLI (ADR-104). | D28, ADR-101, ADR-104 |
 | T10 | **Excuse abuse** — student fabricates excuse               | Low      | Excuse requests require professor approval. Prof-initiated excuses have audit trail (`excused_by`, `excused_at`). Evidence attachments stored immutably in S3-compatible storage.                                                   | D20, D21, D24                            |
 | T11 | **Man-in-the-middle**                                      | Medium   | HTTPS everywhere (production). CORS restricts frontend origin. Session QR payloads are **unsigned JSON** — the HMAC derives the *code*, not the payload, so a payload is tamperable by anyone who can read it (D18).                                                                                                                | D18                                      |
 | T12 | **DB dump exfiltration**                                   | High     | Backups encrypted AES-256-GCM **in-process** (`cryptography`): one random PBKDF2-HMAC-SHA256 salt per file, 1 MiB independently authenticated chunks, index-bound nonces/AAD — wrong keys, tampering, truncation and reordering fail closed. Key from env (`BACKUP_ENCRYPTION_KEY`); rotation tracked via `encryption_key_version`. | D39                                      |
@@ -211,9 +211,10 @@ The demo compose stack serves a production build (`vite preview`) rather than
 
 ## Biometric Security
 
-### Face Embedding Encryption (D28/T9, ADR-101)
+### Face Embedding Encryption (D28/T9, ADR-101, ADR-104)
 
-> **Status: implemented (2026-12-17).** Enrollment generates a real 512-d
+> **Status: implemented (2026-12-17; keyring/rotation ADR-104 added
+> 2026-12-18).** Enrollment generates a real 512-d
 > embedding from the admin-uploaded photos using MobileFaceNet ONNX (`w600k_mbf`)
 > when the model is available (serialized as a `FACEEMB1` binary blob via
 > `shared/face_embeddings.serialize_embedding`); otherwise it falls back to a
@@ -223,21 +224,27 @@ The demo compose stack serves a production build (`vite preview`) rather than
 > 16-byte GCM tag; the envelope header plus the student row id is associated
 > data, so a ciphertext moved to another student's row fails authentication.
 >
-> **Key and failure handling:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a
-> base64-encoded 32-byte key, separate from `BACKUP_ENCRYPTION_KEY`, and is
-> required when `DEBUG=false` (boot fails fast otherwise). Missing/wrong keys,
-> tampered/truncated ciphertext, unsupported envelope/key versions, and unknown
-> stored formats are logged as operational errors and returned as 503
-> `face_embedding_unavailable`; the stored bytes are never overwritten and the
-> student is never told to re-enroll. Scan decryption runs before the durable
-> attempt counter, so such an outage does not consume an attempt.
+> **Key and failure handling:** the legacy `FACE_EMBEDDING_ENCRYPTION_KEY` is
+> a base64-encoded 32-byte key, separate from `BACKUP_ENCRYPTION_KEY`.
+> `FACE_EMBEDDING_ENCRYPTION_KEYS` optionally provides a versioned JSON keyring
+> and is authoritative when non-empty; its active version must be present. Key
+> material values use `SecretStr` and validation errors redact submitted
+> inputs. A usable single key or keyring is required when `DEBUG=false`. Missing
+> keys for stored versions, tampered/truncated ciphertext, unsupported envelope
+> versions, and unknown stored formats are logged as operational errors and
+> returned as 503 `face_embedding_unavailable`; the stored bytes are never
+> overwritten and the student is never told to re-enroll. Scan decryption runs
+> before the durable attempt counter, so such an outage does not consume an
+> attempt.
 >
-> **Legacy compatibility:** pre-encryption `FACEEMB1` rows remain readable only
-> when a usable key is configured. The idempotent batched backfill CLI
-> (`features.face_enrollment.backfill_cli`) encrypts them, validates already-
-> encrypted rows, preserves `face_embedding_version`, and verifies zero
-> plaintext rows remain. The audit-trail exclusion in `_face_snapshot` holds
-> regardless.
+> **Legacy compatibility and rotation:** pre-encryption `FACEEMB1` rows remain
+> readable only when a usable key is configured. The idempotent batched
+> backfill CLI (`features.face_enrollment.backfill_cli`) encrypts them and
+> verifies zero plaintext rows remain. The rotation CLI
+> (`features.face_enrollment.rotation_cli`) rewraps old key versions in bounded,
+> compare-and-swap batches, authenticates every row, and preserves
+> `face_embedding_version`; retain old keys for backup restores. The audit-trail
+> exclusion in `_face_snapshot` holds regardless.
 >
 > Scan verification generates the live embedding server-side from the
 > submitted image and computes `cosine_similarity(stored_embedding,

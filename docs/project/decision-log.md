@@ -2693,12 +2693,14 @@
   already WebCrypto-encrypted; that does not protect a database dump or direct
   DB read.
 - **Consequences:**
-  - **Key configuration:** `FACE_EMBEDDING_ENCRYPTION_KEY` is a base64-encoded
-    32-byte key, separate from `BACKUP_ENCRYPTION_KEY`;
-    `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` defaults to `1`. It is required
-    when `DEBUG=false`, and malformed keys or versions fail Settings validation
-    at import/boot. Debug mode may boot without a key for non-biometric paths,
-    but enrollment, scan, and pull fail closed until one is set.
+  - **Key configuration:** the backward-compatible
+    `FACE_EMBEDDING_ENCRYPTION_KEY` is a base64-encoded 32-byte key, separate
+    from `BACKUP_ENCRYPTION_KEY`. Optional `FACE_EMBEDDING_ENCRYPTION_KEYS` is
+    a JSON map of envelope versions to base64 keys and is authoritative when
+    non-empty; `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION` selects the active write
+    version and defaults to `1`. Production requires a usable single key or a
+    keyring containing the active version. Debug may boot without either for
+    non-biometric paths, but enrollment, scan, and pull fail closed.
   - **Write paths:** `FaceEnrollmentService.enroll_face` encrypts before
     assigning `students.face_embedding`; no production path writes plaintext.
     Archive and revoke continue to clear the column, bump
@@ -2711,8 +2713,8 @@
     API still returns the server-decrypted plaintext `FACEEMB1` base64 payload
     over TLS (no browser API shape change).
   - **Fail closed:** Legacy plaintext `FACEEMB1` rows remain readable during
-    rollout only when a usable key is configured. Missing/wrong keys,
-    key-version mismatches, unsupported envelope versions, unknown formats,
+    rollout only when a usable key is configured. Missing keys for a stored
+    version, malformed keys, unsupported envelope versions, unknown formats,
     truncation, tampering, and transplanted ciphertext (AAD mismatch) raise a
     crypto error. Services log the operational error and return 503
     `face_embedding_unavailable` with generic copy — never a re-enrollment
@@ -2725,8 +2727,8 @@
     `plaintext_remaining == 0` (non-zero exit if any remain). `--verify-only`
     performs the same count.
   - **No schema change:** the `students.face_embedding` column stays BYTEA;
-    no Alembic migration is required. Key rotation is out of scope for
-    envelope v1 (one active key version; mismatched versions fail closed).
+    no Alembic migration is required. ADR-104 adds safe key rotation for the
+    existing `FACEENC1` envelope.
 - **Alternatives considered:**
   (1) *Postgres `pgcrypto`.* Rejected: would require DB-extension dependency,
   key handling in SQL, and exposes plaintext to DB-side queries; application-
@@ -2841,3 +2843,44 @@
   sign in again is unnecessary and inconsistent with password changes.
   (2) *Stop incrementing `token_version`.* Rejected: other devices would keep
   valid sessions after a security-sensitive MFA change.
+
+### ADR-104: Versioned Keyring and Rewrap for Face Embeddings
+
+- **Decision (D28/T9):** Face-embedding reads resolve the envelope's key version
+  from `FACE_EMBEDDING_ENCRYPTION_KEYS`; new writes use the active
+  `FACE_EMBEDDING_ENCRYPTION_KEY_VERSION`. The legacy single-key setting remains
+  supported when the keyring is unset or blank. `features/face_enrollment/rotation.py`
+  and `rotation_cli.py` rewrap old-version ciphertext in id-ordered batches
+  using the existing `FACEENC1` AES-256-GCM implementation and student-id AAD.
+- **Date:** 2026-12-18
+- **Status:** Accepted
+- **Context:** Issue #530 closes the ADR-101 limitation: the original decryptor
+  required the stored key version to equal the only configured version, while
+  the plaintext backfill intentionally skipped encrypted rows. Changing a
+  compromised or retired key therefore made every existing embedding
+  unreadable, leading to `503 face_embedding_unavailable` until each student
+  was re-enrolled.
+- **Consequences:** No envelope or schema migration is required. Rotation
+  authenticates each row with its recorded key, generates a fresh nonce under
+  the active key, preserves `face_embedding_version`, and conditionally updates
+  only the ciphertext that was read. Bounded commits make the command
+  resumable; verification authenticates rows and reports counts by key version
+  plus remaining plaintext. A missing historical key, tampered row, or
+  concurrent enrollment/revoke fails closed without overwriting that row.
+  Deploy keyring-capable API instances before switching the active version;
+  rewrap and verify before retiring old runtime keys. Restart API instances
+  while both keys remain configured to clear the five-minute process-local
+  embedding cache. Keep retired keys securely available for retained database
+  backups, or rewrap a restored backup in staging before serving it. Rotation
+  does not protect ciphertext copies already obtained with a compromised key.
+- **Alternatives considered:**
+  (1) *Change the single configured key/version immediately.* Rejected: all
+  existing envelopes would fail closed and biometric reads would stop until
+  re-enrollment.
+  (2) *Add a second encryption implementation or change the envelope format.*
+  Rejected: the existing versioned `FACEENC1` format already carries the key
+  version and authenticates the student id; the existing crypto helper remains
+  the single implementation.
+  (3) *Rewrite embeddings during a schema migration.* Rejected: key material
+  belongs in runtime secret management and data conversion must be resumable,
+  verifiable, and independent of Alembic.
