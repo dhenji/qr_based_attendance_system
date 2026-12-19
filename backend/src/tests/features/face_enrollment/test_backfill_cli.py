@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from pathlib import Path
 
 import numpy as np
@@ -13,11 +14,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from core.config import Settings
 from core.database import Base
 
-from shared.face_embedding_crypto import ENVELOPE_MAGIC
+from shared.face_embedding_crypto import ENVELOPE_MAGIC, face_embedding_key_version
 from shared.face_embeddings import serialize_embedding
 
 import tests.conftest  # noqa: F401  (registers SQLite shims before metadata DDL)
-from features.face_enrollment.backfill_cli import main
+from features.face_enrollment.backfill_cli import main as backfill_main
+from features.face_enrollment.rotation_cli import main as rotation_main
 from features.program.model import Program, YearLevel
 from features.student.model import Student
 from tests.conftest import TEST_FACE_EMBEDDING_ENCRYPTION_KEY, TEST_JWT_SECRET
@@ -27,13 +29,20 @@ _PLAINTEXT = serialize_embedding(
 )
 
 
-def _settings(url: str, *, key: str = TEST_FACE_EMBEDDING_ENCRYPTION_KEY) -> Settings:
+def _settings(
+    url: str,
+    *,
+    key: str = TEST_FACE_EMBEDDING_ENCRYPTION_KEY,
+    version: int = 1,
+    keyring: dict[int, str] | None = None,
+) -> Settings:
     return Settings(
         debug=True,
         jwt_secret=TEST_JWT_SECRET,
         database_url=url,
         face_embedding_encryption_key=key,
-        face_embedding_encryption_key_version=1,
+        face_embedding_encryption_key_version=version,
+        face_embedding_encryption_keys=keyring or {},
     )
 
 
@@ -104,9 +113,9 @@ def test_cli_verify_backfill_and_idempotent_rerun(
     ids = asyncio.run(_seed_file_db(url))
     cfg = _settings(url)
 
-    assert main(["--verify-only"], settings=cfg) == 1
+    assert backfill_main(["--verify-only"], settings=cfg) == 1
 
-    assert main([], settings=cfg) == 0
+    assert backfill_main([], settings=cfg) == 0
 
     rows = asyncio.run(_stored_rows(url))
     assert [row[0] for row in rows] == ids
@@ -116,10 +125,10 @@ def test_cli_verify_backfill_and_idempotent_rerun(
         assert not blob.startswith(b"FACEEMB1")
     assert [row[2] for row in rows] == [1, 2]
 
-    assert main(["--verify-only"], settings=cfg) == 0
+    assert backfill_main(["--verify-only"], settings=cfg) == 0
     first_blobs = [row[1] for row in rows]
 
-    assert main([], settings=cfg) == 0
+    assert backfill_main([], settings=cfg) == 0
     second_rows = asyncio.run(_stored_rows(url))
     assert [row[1] for row in second_rows] == first_blobs
     assert [row[2] for row in second_rows] == [1, 2]
@@ -132,10 +141,62 @@ def test_cli_missing_key_fails_without_modifying_rows(
     asyncio.run(_seed_file_db(url))
     cfg = _settings(url, key="")
 
-    assert main([], settings=cfg) == 1
+    assert backfill_main([], settings=cfg) == 1
     captured = capsys.readouterr()
     assert "FACE_EMBEDDING_ENCRYPTION_KEY" in captured.err
 
+    rows = asyncio.run(_stored_rows(url))
+    assert [row[1] for row in rows] == [_PLAINTEXT, _PLAINTEXT]
+
+
+def test_rotation_cli_rewraps_and_verifies_active_key_version(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path / 'face-key-rotation.db'}"
+    asyncio.run(_seed_file_db(url))
+    old_cfg = _settings(url)
+    new_key = base64.b64encode(bytes(range(1, 33))).decode("ascii")
+    new_cfg = _settings(
+        url,
+        key=TEST_FACE_EMBEDDING_ENCRYPTION_KEY,
+        version=2,
+        keyring={1: TEST_FACE_EMBEDDING_ENCRYPTION_KEY, 2: new_key},
+    )
+
+    assert backfill_main([], settings=old_cfg) == 0
+    assert rotation_main(["--verify-only"], settings=new_cfg) == 1
+    assert "key_versions=1:2" in capsys.readouterr().out
+
+    assert rotation_main(["--batch-size", "1"], settings=new_cfg) == 0
+    output = capsys.readouterr().out
+    assert "rewrapped=2" in output
+    assert "key_versions_remaining=2:2" in output
+    assert rotation_main(["--verify-only"], settings=new_cfg) == 0
+    verify_output = capsys.readouterr().out
+    assert "key_versions=2:2" in verify_output
+    assert "plaintext_remaining=0" in verify_output
+
+    rows = asyncio.run(_stored_rows(url))
+    assert [face_embedding_key_version(row[1] or b"") for row in rows] == [2, 2]
+    # Key rotation is a storage rewrap, not an enrollment/model version change.
+    assert [row[2] for row in rows] == [1, 2]
+
+
+def test_rotation_cli_reports_plaintext_and_refuses_to_rotate_it(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url = f"sqlite+aiosqlite:///{tmp_path / 'face-key-rotation-plaintext.db'}"
+    asyncio.run(_seed_file_db(url))
+    cfg = _settings(url)
+
+    assert rotation_main(["--verify-only"], settings=cfg) == 1
+    assert "plaintext_remaining=2" in capsys.readouterr().out
+
+    assert rotation_main([], settings=cfg) == 1
+    captured = capsys.readouterr()
+    assert "legacy plaintext embeddings remain" in captured.err
     rows = asyncio.run(_stored_rows(url))
     assert [row[1] for row in rows] == [_PLAINTEXT, _PLAINTEXT]
 
@@ -146,6 +207,11 @@ def test_cli_rejects_non_positive_batch_size(
     url = f"sqlite+aiosqlite:///{tmp_path / 'face-backfill-batch.db'}"
     asyncio.run(_seed_file_db(url))
 
-    assert main(["--batch-size", "0"], settings=_settings(url)) == 1
+    cfg = _settings(url)
+    assert backfill_main(["--batch-size", "0"], settings=cfg) == 1
+    captured = capsys.readouterr()
+    assert "--batch-size must be positive" in captured.err
+
+    assert rotation_main(["--batch-size", "0"], settings=cfg) == 1
     captured = capsys.readouterr()
     assert "--batch-size must be positive" in captured.err
